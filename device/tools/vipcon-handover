@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Lock a Vipcon appliance for handover to the client. Run as root, last thing before the device
+# leaves the bench:   sudo vipcon-handover        (add --force to lock despite failed checks)
+#
+#  1. runs the self-test and stops if anything FAILs;
+#  2. SSH: keys only, no root login, and reachable only over Tailscale (never from the client's
+#     network); Tailscale stays up for remote support;
+#  3. removes installation leftovers (bundles, device.json copies, shell history);
+#  4. writes a handover record to /etc/appliance/handover.txt and prints it.
+# Safe to re-run (e.g. after an update).
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "run as root: sudo $0" >&2; exit 1; }
+FORCE=0
+[ "${1:-}" = "--force" ] && FORCE=1
+step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+
+step "Self-test"
+if ! vipcon-selftest; then
+    if [ "$FORCE" = 1 ]; then
+        echo "Continuing despite failures (--force)."
+    else
+        echo "Fix the FAILed checks first (or re-run with --force)." >&2
+        exit 1
+    fi
+fi
+
+step "Remote support: Tailscale"
+tailscale status >/dev/null 2>&1 || { echo "Tailscale is not connected; it is required for support." >&2; exit 1; }
+TS_NAME=$(tailscale status --json | jq -r '.Self.HostName')
+TS_IP=$(tailscale ip -4 | head -1)
+echo "  $TS_NAME ($TS_IP)"
+
+step "SSH: keys only, over Tailscale only"
+keys=0
+for home in /root /home/*; do
+    [ -s "$home/.ssh/authorized_keys" ] && keys=$((keys + $(grep -cvE '^\s*(#|$)' "$home/.ssh/authorized_keys")))
+done
+if [ "$keys" = 0 ]; then
+    echo "No SSH authorized_keys on this device: locking now would leave no way in for support." >&2
+    echo "Add the support team's public key to ~/.ssh/authorized_keys, then re-run." >&2
+    exit 1
+fi
+install -d -m 755 /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/90-vipcon.conf <<'CONF'
+# Vipcon handover lock: keys only (support team), never root.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+CONF
+sshd -t && systemctl reload ssh
+install -d -m 755 /etc/vipcon
+# Own table (never "flush ruleset": that would also wipe Docker's rules).
+cat > /etc/vipcon/firewall.nft <<'NFT'
+table inet vipcon
+delete table inet vipcon
+table inet vipcon {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        tcp dport 22 iifname != { "lo", "tailscale0" } drop comment "SSH over Tailscale only"
+    }
+}
+NFT
+cat > /etc/systemd/system/vipcon-firewall.service <<'UNIT'
+[Unit]
+Description=Vipcon firewall (SSH over Tailscale only)
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/vipcon/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet vipcon
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable vipcon-firewall.service >/dev/null
+systemctl restart vipcon-firewall.service
+echo "  $keys authorized key(s); password login off; port 22 closed on the office network"
+
+step "Installation leftovers"
+for home in /root /home/*; do
+    for d in vipcon-deploy vipcon-appliance; do
+        [ -e "$home/$d" ] && rm -rf "${home:?}/$d" && echo "  removed $home/$d"
+    done
+    find "$home" -maxdepth 3 -name 'device.json' -type f -exec shred -u {} \; -exec echo "  shredded {}" \; 2>/dev/null || true
+    # The Tailscale auth key used by setup-pi.sh (single-use, but still a secret).
+    find "$home" -maxdepth 2 -type f \( -name 'ts.key' -o -name 'tailscale*.key' -o -name '*.authkey' \) \
+        -exec shred -u {} \; -exec echo "  shredded {}" \; 2>/dev/null || true
+    for h in .bash_history .python_history .lesshst; do
+        [ -f "$home/$h" ] && : > "$home/$h"
+    done
+done
+[ -f /boot/firmware/device.json ] && shred -u /boot/firmware/device.json && echo "  shredded /boot/firmware/device.json"
+apt-get clean
+
+step "Final check"
+vipcon-selftest >/dev/null && echo "  all checks pass" || echo "  some checks FAILed (handover forced)"
+
+step "Handover record"
+{
+    echo "Vipcon handover"
+    echo "Date:          $(date -Is)"
+    echo "Device:        $(cat /etc/appliance/device_id)"
+    echo "Release:       $(cat /etc/appliance/version 2>/dev/null || echo unknown)"
+    echo "Office link:   https://$(cat /etc/appliance/site_fqdn 2>/dev/null)/admin"
+    pub=$(cat /etc/appliance/public_fqdn 2>/dev/null || true)
+    echo "Public link:   ${pub:+https://$pub (meeting links)}${pub:-off}"
+    echo "Tailscale:     $TS_NAME ($TS_IP)"
+    echo "Locked by:     ${SUDO_USER:-root}"
+} | tee /etc/appliance/handover.txt
+chmod 644 /etc/appliance/handover.txt
+echo
+echo "Ready. Power off (sudo poweroff), pack the device and hand it over with the client card."

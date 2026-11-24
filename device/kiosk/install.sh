@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the Vipcon LCD kiosk and lock the Pi's local console down to it.
 # Run as root on the appliance:  sudo ./install.sh
-# The LCD driver itself is set up separately (see lcd-waveshare35b.sh).
+# The LCD driver itself is installed by ../lcd/install-lcd.sh (setup-pi.sh runs both).
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 HERE="$(cd "$(dirname "$0")" && pwd)"

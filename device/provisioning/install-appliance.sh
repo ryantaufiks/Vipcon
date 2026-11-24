@@ -21,8 +21,17 @@ command -v docker >/dev/null && docker compose version >/dev/null || { echo "doc
 echo "== trim services"
 "$SRC/kiosk/trim-services.sh" >/dev/null
 
+echo "== OS hardening (bounded logs, watchdog, weekly clean-up)"
+"$SRC/provisioning/harden-os.sh" >/dev/null
+
+echo "== tools: vipcon-selftest, vipcon-handover"
+install -m 755 "$SRC/tools/vipcon-selftest" /usr/local/sbin/vipcon-selftest
+install -m 755 "$SRC/tools/vipcon-handover" /usr/local/sbin/vipcon-handover
+
 echo "== code and templates -> $OPT"
 install -d -m 755 "$OPT" "$OPT/templates" "$OPT/web" "$ETC"
+# The release this device runs (reported in every heartbeat, shown in the console).
+install -m 644 "$SRC/VERSION" "$ETC/version" 2>/dev/null || echo "dev" > "$ETC/version"
 install -m 644 "$SRC/docker-compose.yml" "$OPT/docker-compose.yml"
 for dir in app agent; do
     rm -rf "${OPT:?}/$dir"
