@@ -66,6 +66,17 @@ LIVEKIT_SECRET_FILE = os.environ.get("LIVEKIT_SECRET_FILE", f"{ETC}/livekit_secr
 LAN_IP_FILE = os.environ.get("LAN_IP_FILE", f"{ETC}/lan_ip")
 STUN_SERVERS = [("stun.cloudflare.com", 3478), ("stun.l.google.com", 19302)]
 PUBLIC_IP_INTERVAL = int(os.environ.get("PUBLIC_IP_INTERVAL", "600"))
+# WireGuard: with internet access the device keeps a tunnel to the control plane's relay server, and
+# the relay sends guests' media to LiveKit through it (works behind CGNAT and when the office IP
+# changes). The agent makes the key (it never leaves this device), registers the public half, and
+# writes the tunnel config; the host applies it (vipcon-wg.path -> wg-quick@wg-vipcon).
+WG_DIR = os.environ.get("WG_DIR", f"{ETC}/wg")
+WG_KEY_FILE = os.path.join(WG_DIR, "private.key")
+WG_CONF = os.path.join(WG_DIR, "wg-vipcon.conf")
+WG_APPLY = os.path.join(WG_DIR, "apply")
+WG_IFACE = "wg-vipcon"
+LIVEKIT_UDP_PORT = int(os.environ.get("LIVEKIT_UDP_PORT", "7882"))
+PROC_NET_UDP = os.environ.get("PROC_NET_UDP", "/proc/net/udp")
 
 
 def sign(method, path, body):
@@ -158,10 +169,12 @@ def heartbeat():
         update_kiosk(r.json())
         update_site(r.json())
         update_tunnel(r.json())
+        update_wireguard(r.json())
         update_media(r.json())
     elif r.status_code == 403:
         update_kiosk({"license_status": "revoked", "claimed": True, "logo_sha256": None})
         update_tunnel({})  # revoked: no internet access
+        update_wireguard({})
         update_media({})
     else:
         check_tunnel()
@@ -356,7 +369,7 @@ def update_tunnel(info):
 
 MEDIA_BEGIN = "  # >>> internet access: managed by the agent"
 MEDIA_END = "  # <<< internet access"
-media = {"turn": None, "turn_sha": None, "public_ip": "", "public_ip_at": 0, "waiting": False}
+media = {"turn": None, "turn_sha": None, "public_ip": "", "public_ip_at": 0, "waiting": False, "wg": None}
 
 
 def stun_public_ipv4(servers=None, timeout=3):
@@ -457,6 +470,99 @@ def livekit_busy():
         return True
 
 
+# ---------------------------------------------------------------- WireGuard (relay -> LiveKit)
+
+WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$")
+
+
+def wg_keypair():
+    """(private, public) WireGuard keys, base64. Made once on this device; the private key stays
+    in WG_KEY_FILE (root-only) and is never sent anywhere."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    private = read_text(WG_KEY_FILE)
+    if not WG_KEY_RE.match(private):
+        raw = bytearray(secrets.token_bytes(32))
+        raw[0] &= 248  # clamped like `wg genkey`
+        raw[31] = (raw[31] & 127) | 64
+        private = base64.b64encode(bytes(raw)).decode()
+        os.makedirs(WG_DIR, mode=0o700, exist_ok=True)
+        write_atomic(WG_KEY_FILE, private.encode(), 0o600)
+    key = X25519PrivateKey.from_private_bytes(base64.b64decode(private))
+    public = base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    return private, public
+
+
+def valid_wireguard(cfg):
+    """Only plain values go into the tunnel config."""
+    try:
+        return (re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}/32", cfg["address"]) is not None
+                and re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}/\d{1,2}", cfg["network"]) is not None
+                and WG_KEY_RE.match(cfg["server_public_key"]) is not None
+                and re.fullmatch(r"[A-Za-z0-9.-]{1,253}:\d{1,5}", cfg["endpoint"]) is not None
+                and 0 <= int(cfg.get("keepalive", 25)) <= 120)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def render_wireguard(cfg):
+    return (
+        "# Vipcon tunnel to the media relay (written by the agent; applied by vipcon-wg.service)\n"
+        "[Interface]\n"
+        f"Address = {cfg['address']}\n"
+        f"PostUp = wg set %i private-key {WG_KEY_FILE}\n"
+        "\n[Peer]\n"
+        f"PublicKey = {cfg['server_public_key']}\n"
+        f"Endpoint = {cfg['endpoint']}\n"
+        f"AllowedIPs = {cfg['network']}\n"
+        f"PersistentKeepalive = {int(cfg.get('keepalive', 25))}\n"
+    )
+
+
+def udp_bound(ip, port):
+    """Whether something listens on ip:port (UDP), from /proc/net/udp (the host's: host network)."""
+    try:
+        want = socket.inet_aton(ip)[::-1].hex().upper() + f":{port:04X}"
+        with open(PROC_NET_UDP) as f:
+            return any(line.split()[1] == want for line in f.readlines()[1:] if len(line.split()) > 1)
+    except (OSError, ValueError):
+        return False
+
+
+def update_wireguard(info):
+    """Called with the control plane's answer only. Without one (offline) the tunnel is left as is:
+    it simply waits, and meetings in the room keep working."""
+    cfg = info.get("wireguard")
+    try:
+        if not cfg or not valid_wireguard(cfg):
+            media["wg"] = None
+            if read_text(WG_CONF):
+                write_atomic(WG_CONF, b"", 0o600)
+                write_atomic(WG_APPLY, str(int(time.time())).encode())
+                print("wireguard: off", flush=True)
+            return
+        _, public = wg_keypair()
+        if cfg.get("peer_public_key") != public:
+            r = post("/api/v1/wireguard", {"public_key": public})
+            if r.status_code != 200:
+                print("wireguard register", r.status_code, r.text[:200], flush=True)
+                return
+            cfg = r.json()
+            if not valid_wireguard(cfg) or cfg.get("peer_public_key") != public:
+                print("wireguard register: unexpected answer, ignored", flush=True)
+                return
+            print("wireguard: key registered", flush=True)
+        text = render_wireguard(cfg)
+        if read_text(WG_CONF) != text.strip():
+            write_atomic(WG_CONF, text.encode(), 0o600)
+            write_atomic(WG_APPLY, str(int(time.time())).encode())
+            print("wireguard: config updated, apply requested", flush=True)
+        media["wg"] = cfg["address"].split("/")[0]
+    except (OSError, ValueError, KeyError, requests.RequestException) as e:
+        print("wireguard update error", e, flush=True)
+
+
 def update_media(info):
     """Called with the control plane's answer only: offline, livekit.yaml is left as it is (a stale
     public address is harmless, and LAN meetings keep working either way)."""
@@ -476,6 +582,19 @@ def update_media(info):
                 return
             media["turn"], media["turn_sha"] = turn, want
         turn = media["turn"]
+        wg_ip = media.get("wg")
+        if turn and wg_ip:
+            # The relay reaches LiveKit through the tunnel: node_ip stays the LAN address (no STUN,
+            # no restart when the office IP changes); the tunnel address is advertised next to it.
+            current = read_text(LIVEKIT_YAML)
+            on_tunnel = (udp_bound(wg_ip, LIVEKIT_UDP_PORT)
+                         or not os.path.exists(f"/sys/class/net/{WG_IFACE}"))  # not up yet: nothing to fix
+            # At most one restart for this every 10 minutes, should LiveKit not take the address.
+            retry = not on_tunnel and time.time() - media.get("wg_restart_at", 0) >= 600
+            if apply_livekit(render_livekit(current + "\n", read_text(LAN_IP_FILE) or lan_ip(), turn),
+                             restart=retry) and retry:
+                media["wg_restart_at"] = time.time()
+            return
         if turn and time.time() - media["public_ip_at"] >= PUBLIC_IP_INTERVAL:
             media["public_ip"] = stun_public_ipv4() or media["public_ip"]
             media["public_ip_at"] = time.time()
@@ -490,11 +609,13 @@ def update_media(info):
         print("media update error", e, flush=True)
 
 
-def apply_livekit(text):
-    """Write livekit.yaml and have the host restart LiveKit, once no meeting is running."""
+def apply_livekit(text, restart=False):
+    """Write livekit.yaml and have the host restart LiveKit, once no meeting is running. restart:
+    also when the file is unchanged (LiveKit opens its media sockets per interface only at start,
+    so a tunnel that came up after it needs one restart)."""
     with open(LIVEKIT_YAML) as f:
         current = f.read()
-    if text.strip() == current.strip():
+    if text.strip() == current.strip() and not restart:
         media["waiting"] = False
         return
     if livekit_busy():
@@ -509,6 +630,7 @@ def apply_livekit(text):
     write_atomic(LIVEKIT_RESTART, str(int(time.time())).encode())
     media["waiting"] = False
     print("livekit config updated, restart requested", flush=True)
+    return True
 
 
 def ensure_room_seed():

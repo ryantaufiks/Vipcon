@@ -439,6 +439,87 @@ def reconcile_tunnel(db, device, log=None, problems=None):
     return bool(want and device.public_dns and device.tunnel_token_encrypted)
 
 
+# ---------------------------------------------------------------- WireGuard (media path to devices)
+
+WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$")  # base64 of exactly 32 bytes
+
+
+def wg_server_public_key():
+    from config import WG_DIR
+
+    try:
+        with open(os.path.join(WG_DIR, "server.pub")) as f:
+            key = f.read().strip()
+    except OSError:
+        return None
+    return key if WG_KEY_RE.match(key) else None
+
+
+def wg_address(device):
+    """Fixed per device (from its primary key), never reused: 10.88.0.2 for device 1."""
+    import ipaddress
+
+    from config import WG_NETWORK
+
+    net = ipaddress.ip_network(WG_NETWORK)
+    ip = net.network_address + 1 + device.id
+    if ip not in net or ip == net.broadcast_address:
+        raise ValueError("WireGuard network is full")
+    return str(ip)
+
+
+def wireguard_config(db, device):
+    """The tunnel a device should keep open, or None (no internet access, or WireGuard is off).
+    Public keys and addresses only: the device makes and keeps its own private key."""
+    from config import TURN_SECRET, WG_ENDPOINT, WG_NETWORK
+
+    server_key = wg_server_public_key()
+    if not (WG_ENDPOINT and server_key and TURN_SECRET and device.public_dns and internet_allowed(db, device)):
+        return None
+    return {
+        "address": wg_address(device) + "/32",
+        "network": WG_NETWORK,
+        "server_public_key": server_key,
+        "endpoint": WG_ENDPOINT,
+        "keepalive": 25,
+        "peer_public_key": device.wg_public_key or "",
+    }
+
+
+def sync_wg_peers(db):
+    """Write the peer list wg-sync applies to the server's interface: devices that have registered
+    a key and currently have internet access. Atomic; unchanged lists are not rewritten."""
+    from config import WG_DIR, WG_ENDPOINT
+
+    if not WG_ENDPOINT:
+        return None
+    peers = []
+    for d in db.query(Device).filter(Device.wg_public_key.isnot(None)).order_by(Device.id):
+        if WG_KEY_RE.match(d.wg_public_key or "") and wireguard_config(db, d):
+            peers.append({"device_id": d.device_id, "public_key": d.wg_public_key,
+                          "allowed_ip": wg_address(d) + "/32"})
+    body = json.dumps({"peers": peers}, indent=1, sort_keys=True)
+    # /wg/peers belongs to this app; /wg itself (with the server's private key) stays wg-sync's.
+    path = os.path.join(WG_DIR, "peers", "peers.json")
+    try:
+        with open(path) as f:
+            if f.read() == body:
+                return peers
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            f.write(body)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        import logging
+
+        logging.getLogger("control-plane.wireguard").warning("cannot write %s: %s", path, e)
+        return None  # retried on the next pass
+    return peers
+
+
 def turn_config(device):
     """The TURN relay a device with internet access hands to browsers, or None (no relay set up).
     The secret is shared by all devices: whoever holds it can mint relay credentials."""

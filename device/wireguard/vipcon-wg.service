@@ -1,0 +1,9 @@
+[Unit]
+Description=Apply the Vipcon WireGuard tunnel config
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/appliance/wg-apply.sh
+StandardOutput=journal
+StandardError=journal

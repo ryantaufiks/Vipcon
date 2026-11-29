@@ -50,6 +50,16 @@ install -m 755 "$SRC/provisioning/apply-lan-ip.sh" "$OPT/apply-lan-ip.sh"
 systemctl daemon-reload
 systemctl enable vipcon-netsetup.service >/dev/null
 systemctl enable --now vipcon-livekit-restart.path >/dev/null
+
+echo "== WireGuard tunnel to the media relay (configured by the agent when internet access is on)"
+command -v wg-quick >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools >/dev/null; }
+install -d -m 700 "$ETC/wg"
+install -m 755 "$SRC/wireguard/wg-apply.sh" "$OPT/wg-apply.sh"
+install -m 644 "$SRC/wireguard/vipcon-wg.path" "$SRC/wireguard/vipcon-wg.service" /etc/systemd/system/
+install -d /etc/systemd/system/wg-quick@wg-vipcon.service.d
+install -m 644 "$SRC/wireguard/wg-quick-before-appliance.conf" /etc/systemd/system/wg-quick@wg-vipcon.service.d/10-vipcon.conf
+systemctl daemon-reload
+systemctl enable --now vipcon-wg.path >/dev/null
 systemctl restart vipcon-netsetup.service
 
 if [ -n "$JSON" ]; then

@@ -72,6 +72,7 @@ class Device(Base):
     tunnel_id = Column(String(64), nullable=True)
     tunnel_token_encrypted = Column(String, nullable=True)
     public_dns = Column(String(255), nullable=True)
+    wg_public_key = Column(String(64), nullable=True)  # the device's WireGuard key (made on the device)
     created_at = Column(DateTime(timezone=True), default=now)
 
     client = relationship("Client")

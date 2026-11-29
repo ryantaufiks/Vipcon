@@ -31,6 +31,9 @@ from services import (
     tunnel_token,
     turn_config,
     turn_sha256,
+    wireguard_config,
+    sync_wg_peers,
+    WG_KEY_RE,
 )
 from web_common import client_ip
 
@@ -122,6 +125,7 @@ def heartbeat(request: Request, device=Depends(signed_device), db=Depends(get_db
     tunnel_ready = reconcile_tunnel(db, device, log)
     token = tunnel_token(device) if tunnel_ready else None
     turn = turn_config(device) if token else None
+    wireguard = wireguard_config(db, device) if token else None
     db.commit()
     if first_contact:
         sync_cert_wanted(db)  # a new device needs a certificate for its automatic name
@@ -142,6 +146,9 @@ def heartbeat(request: Request, device=Depends(signed_device), db=Depends(get_db
         "tunnel_sha256": sha256_hex(token) if token else None,
         # Media relay for guests outside the office (fetched from /api/v1/turn when it changes).
         "turn_sha256": turn_sha256(turn) if turn else None,
+        # WireGuard tunnel the relay reaches LiveKit through (public keys only). When
+        # peer_public_key differs from the device's own key, it registers it (POST /wireguard).
+        "wireguard": wireguard,
     }
 
 
@@ -161,6 +168,35 @@ def turn_relay(device=Depends(signed_device), db=Depends(get_db)):
     if not config:
         raise HTTPException(404, "no media relay")
     return config
+
+
+class WireGuardKey(BaseModel):
+    public_key: str
+
+
+@router.post("/wireguard")
+def wireguard_register(request: Request, device=Depends(signed_device), db=Depends(get_db)):
+    """The device registers the public half of the WireGuard key it made (the private half never
+    leaves it) and gets its tunnel settings back."""
+    if not wireguard_config(db, device):
+        raise HTTPException(404, "no internet access")
+    try:
+        key = WireGuardKey.model_validate_json(request.state.body or b"{}").public_key.strip()
+    except ValueError:
+        raise HTTPException(400, "invalid json")
+    if not WG_KEY_RE.match(key):
+        raise HTTPException(422, "not a WireGuard public key")
+    taken = db.query(Device).filter(Device.wg_public_key == key, Device.id != device.id).first()
+    if taken:
+        raise HTTPException(409, "key already used by another device")
+    if device.wg_public_key != key:
+        old = device.wg_public_key
+        device.wg_public_key = key
+        audit(db, f"device:{device.device_id}", "device.wireguard_key", device.device_id, client_ip(request),
+              replaced=bool(old))
+        db.commit()
+        sync_wg_peers(db)
+    return wireguard_config(db, device)
 
 
 @router.get("/tls")

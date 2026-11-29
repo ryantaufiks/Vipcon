@@ -14,8 +14,13 @@ conf="$RUN/turnserver.conf"
     cat /etc/coturn/base.conf
     echo "static-auth-secret=$TURN_SECRET"
     echo "listening-ip=$TURN_PRIVATE_IP"
-    echo "relay-ip=$TURN_PRIVATE_IP"
-    echo "external-ip=$TURN_PUBLIC_IP/$TURN_PRIVATE_IP"
+    # Relay through WireGuard (TURN_RELAY_IP=10.88.0.1): media to devices leaves and comes back over
+    # wg0, so replies from a device always find their way (no one-way audio). Browsers still see
+    # TURN_PUBLIC_IP as the relay address.
+    relay="${TURN_RELAY_IP:-$TURN_PRIVATE_IP}"
+    echo "relay-ip=$relay"
+    echo "external-ip=$TURN_PUBLIC_IP/$relay"
+    [ -n "${TURN_ALLOWED_PEERS:-}" ] && echo "allowed-peer-ip=$TURN_ALLOWED_PEERS"
     echo "denied-peer-ip=$TURN_PUBLIC_IP"
 } > "$conf"
 
