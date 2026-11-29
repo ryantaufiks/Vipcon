@@ -1,8 +1,10 @@
 {% extends "base.html" %}
+{% from "_macros.html" import ico with context %}
 {% block content %}
-<div class="card narrow">
-  <h1>{{ code }}</h1>
-  <p>{{ detail }}</p>
-  <p><a href="#" data-back>Back</a> · <a href="/">Overview</a></p>
+<div class="state">
+  {{ ico('alert') }}
+  <h1>{{ {404: 'Not found', 403: 'Not allowed', 400: 'Something is not right'}.get(code, 'Error ' ~ code) }}</h1>
+  <p>{{ (detail or "")[:1]|upper ~ (detail or "")[1:] }}</p>
+  <div class="page-actions"><a class="button" href="#" data-back>{{ ico('back') }}Back</a><a class="button primary" href="/">Overview</a></div>
 </div>
 {% endblock %}

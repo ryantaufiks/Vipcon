@@ -1,9 +1,13 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field, license_badge, status_badge, online_dot, alert_list with context %}
+{% from "_macros.html" import csrf_field, license_badge, status_badge, online_dot, alert_list, ico, empty, contract_badge with context %}
 {% block content %}
-<div class="head">
-  <h1>{{ online_dot(online) }} <span class="mono">{{ device.device_id }}</span> {% if device.label %}<span class="muted">· {{ device.label }}</span>{% endif %}</h1>
-  <div>{{ status_badge(device.status) }} {{ license_badge(license) }}</div>
+<div class="page-head">
+  <div>
+    <a class="crumb" href="/devices">{{ ico('back') }}Devices</a>
+    <h1>{{ online_dot(online) }}<span class="mono">{{ device.device_id }}</span>{% if device.label %}<span class="muted">· {{ device.label }}</span>{% endif %}</h1>
+    <p class="page-sub">{% if device.client %}{{ device.client.name }} · {% endif %}{{ 'Online' if online else ('Last seen ' ~ (device.last_seen_at|dt) if device.last_seen_at else 'Never connected') }}</p>
+  </div>
+  <div class="page-actions">{{ status_badge(device.status) }}{{ license_badge(license) }}</div>
 </div>
 <div class="grid2">
   <div class="card">
@@ -28,9 +32,9 @@
   </div>
   <form method="post" action="/devices/{{ device.device_id }}" class="card">
     {{ csrf_field() }}
-    <h2>Edit</h2>
+    <h2>Settings</h2>
     <label>Label <input name="label" value="{{ device.label or '' }}"></label>
-    <label>Site ID <span class="muted small">(optional short office link https://<b>site-id</b>.lan.{{ ROOT_DOMAIN }}; without one the device uses its automatic name)</span>
+    <label>Site ID <span class="check-desc">Optional short office link https://<b>site-id</b>.lan.{{ ROOT_DOMAIN }}. Without one the device uses its automatic name.</span>
       <input name="site_id" value="{{ device.site_id or '' }}" maxlength="30" pattern="[a-z0-9][a-z0-9-]{1,28}[a-z0-9]" placeholder="e.g. securistate" autocomplete="off" spellcheck="false">
     </label>
     <label>Client
@@ -46,14 +50,13 @@
     <label>Connectivity mode
       <select name="connectivity_mode">{% for m in modes %}<option {{ 'selected' if m == device.connectivity_mode }}>{{ m }}</option>{% endfor %}</select>
     </label>
-    <button class="primary">Save</button>
+    <div class="form-actions"><button class="primary">Save changes</button></div>
   </form>
 </div>
 
 {% set hb = row.hb %}
 <div class="card {{ 'badbox' if row.alerts|selectattr('level', 'equalto', 'bad')|list else ('warnbox' if row.alerts) }}">
-  <h2>Health</h2>
-  <p>{{ alert_list(row.alerts) }}</p>
+  <div class="card-headrow"><h2>Health</h2><div>{{ alert_list(row.alerts) }}</div></div>
   <dl class="cols">
     <dt>Meetings now</dt><dd>{% if row.online and hb and hb.meetings_active is not none %}{{ hb.meetings_active }} · {{ hb.participants or 0 }} people{% else %}—{% endif %}</dd>
     <dt>Poor connections</dt><dd>{% if row.online and hb and hb.participants_poor is not none %}<span class="{{ 'warn' if hb.participants_poor }}">{{ hb.participants_poor }}</span>{% else %}—{% endif %}</dd>
@@ -80,77 +83,86 @@
 <form method="post" action="/devices/{{ device.device_id }}/internet" class="card">
   {{ csrf_field() }}
   <h2>Internet access</h2>
-  <p class="small muted">One meeting link that works in the room and from anywhere: <span class="mono">https://{{ public_fqdn }}</span>.
-    Through the internet only meeting pages are reachable; admin and claim stay on the office network.
-    {% if not plan_internet %}<br><span class="warn">The device's plan doesn't include internet access.</span>{% endif %}
-    {% if not dns_enabled %}<br><span class="warn">Cloudflare not configured.</span>{% endif %}</p>
-  <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if device.internet_enabled }}> Allow internet access for this device</label>
-  <button>Save</button>
+  <p class="card-sub">One meeting link that works in the room and from anywhere: <span class="mono">https://{{ public_fqdn }}</span>. Through the internet only meeting pages are reachable; admin and claim stay on the office network.</p>
+  {% if not plan_internet or not dns_enabled %}<div class="notes">
+    {% if not plan_internet %}<div class="note note-warn">This device's plan doesn't include internet access.</div>{% endif %}
+    {% if not dns_enabled %}<div class="note note-warn">Cloudflare is not configured on this server, so public links and DNS can't be created.</div>{% endif %}
+  </div>{% endif %}
+  <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if device.internet_enabled }}><span>Allow internet access for this device<span class="check-desc">Needs a plan with internet access and an active contract.</span></span></label>
+  <div class="form-actions"><button class="primary">Save</button></div>
 </form>
 
 <div class="card">
-  <h2>Actions</h2>
+  <h2>Manage</h2>
   <div class="actions">
     {% if device.status in ('provisioned', 'claimed') %}
     <form method="post" action="/devices/{{ device.device_id }}/status" data-confirm="Suspend this device? It will refuse new meetings once its licence refreshes.">
-      {{ csrf_field() }}<input type="hidden" name="action" value="suspend"><button>Suspend</button>
+      {{ csrf_field() }}<input type="hidden" name="action" value="suspend"><button>{{ ico('pause') }}Suspend</button>
     </form>
     {% endif %}
     {% if device.status == 'suspended' %}
     <form method="post" action="/devices/{{ device.device_id }}/status">
-      {{ csrf_field() }}<input type="hidden" name="action" value="reactivate"><button class="primary">Reactivate</button>
+      {{ csrf_field() }}<input type="hidden" name="action" value="reactivate"><button class="primary">{{ ico('play') }}Reactivate</button>
     </form>
     {% endif %}
     {% if device.status != 'revoked' %}
     <form method="post" action="/devices/{{ device.device_id }}/regenerate-claim" data-confirm="Create a new claim code and QR code? The old QR code stops working immediately.">
-      {{ csrf_field() }}<button>Regenerate QR</button>
+      {{ csrf_field() }}<button>{{ ico('qr') }}New claim QR</button>
     </form>
-    <a class="button" href="/contracts/new?device_id={{ device.id }}{% if device.client_id %}&client_id={{ device.client_id }}{% endif %}">+ Contract</a>
+    <a class="button" href="/contracts/new?device_id={{ device.id }}{% if device.client_id %}&client_id={{ device.client_id }}{% endif %}">{{ ico('plus') }}New contract</a>
     {% endif %}
   </div>
-  {% if device.status != 'revoked' %}
+</div>
+
+{% if device.status != 'revoked' %}
+<div class="card danger-zone">
+  <h2>Revoke device</h2>
+  <p>A revoked device can no longer send heartbeats, fetch a licence or be claimed. This cannot be undone.</p>
   <details class="danger">
-    <summary>Revoke device (permanent)</summary>
+    <summary>Revoke this device…</summary>
     <form method="post" action="/devices/{{ device.device_id }}/status">
       {{ csrf_field() }}<input type="hidden" name="action" value="revoke">
-      <p>A revoked device can no longer send heartbeats, fetch a licence or be claimed. This cannot be undone.</p>
       <label>Type <code>{{ device.device_id }}</code> to confirm <input name="confirm_id" autocomplete="off" required></label>
-      <button class="danger">Revoke device</button>
+      <button class="danger">Revoke permanently</button>
     </form>
   </details>
-  {% endif %}
 </div>
+{% endif %}
 
 <div class="card">
   <h2>Contracts</h2>
-  <table><thead><tr><th>Period</th><th>Plan</th><th>Status</th><th>Price</th></tr></thead><tbody>
-  {% for c in contracts %}<tr><td><a href="/contracts/{{ c.id }}">{{ c.start_date }} → {{ c.end_date }}</a></td><td>{{ c.plan.name }}</td><td>{{ c.status }}</td><td>{{ CURRENCY }} {{ c.price_agreed|money }}</td></tr>
-  {% else %}<tr><td colspan="4" class="empty">No contracts yet. A device without an active contract does not get an active licence.</td></tr>{% endfor %}
+  <table><thead><tr><th>Period</th><th>Plan</th><th>Status</th><th class="num">Price</th></tr></thead><tbody>
+  {% for c in contracts %}<tr><td class="nowrap"><a href="/contracts/{{ c.id }}">{{ c.start_date }} → {{ c.end_date }}</a></td><td>{{ c.plan.name }}</td><td>{{ contract_badge(c, today) }}</td><td class="num">{{ CURRENCY }} {{ c.price_agreed|money }}</td></tr>
+  {% else %}<tr><td colspan="4">{{ empty('file', 'No contracts yet', 'Without an active contract the device does not get an active licence.') }}</td></tr>{% endfor %}
   </tbody></table>
 </div>
 
 <div class="card">
-  <h2>Recent heartbeats</h2>
-  <table><thead><tr><th>Time</th><th>Version</th><th>Temp</th><th>Disk</th><th>RAM</th><th>Uptime</th><th>LAN IP</th><th>Tunnel</th><th>Cert expires</th><th>Meetings 24h</th></tr></thead><tbody>
-  {% for h in heartbeats %}<tr>
-    <td>{{ h.ts|dt }}</td><td>{{ h.app_version or '—' }}</td>
-    <td>{{ '%.0f°C'|format(h.cpu_temp) if h.cpu_temp is not none else '—' }}</td>
-    <td>{{ '%.0f%%'|format(h.disk_pct) if h.disk_pct is not none else '—' }}</td>
-    <td>{{ '%.0f%%'|format(h.mem_pct) if h.mem_pct is not none else '—' }}</td>
-    <td>{{ (h.uptime // 3600) ~ ' h' if h.uptime is not none else '—' }}</td>
-    <td class="mono">{{ h.lan_ip or '—' }}</td>
-    <td>{{ {True:'ok', False:'down'}.get(h.tunnel_ok, '—') }}</td>
-    <td>{{ h.cert_expires_at|dt(False) }}</td>
-    <td>{{ h.meetings_count_24h if h.meetings_count_24h is not none else '—' }}</td>
-  </tr>{% else %}<tr><td colspan="10" class="empty">No heartbeats yet.</td></tr>{% endfor %}
+  <div class="card-headrow"><h2>Recent heartbeats</h2><span class="muted small">every 30 s · last {{ heartbeats[:10]|length }}</span></div>
+  <div class="table-wrap">
+  <table><thead><tr><th>Time</th><th class="num">Temp</th><th class="num">Load</th><th class="num">Disk</th><th class="num">RAM</th><th class="num">People</th><th class="num">Worst loss</th><th>Tunnel</th><th>LAN IP</th><th>Version</th><th class="num">Uptime</th></tr></thead><tbody>
+  {% for h in heartbeats[:10] %}<tr>
+    <td class="nowrap muted">{{ h.ts|dt }}</td>
+    <td class="num {{ 'warn' if h.cpu_temp is not none and h.cpu_temp >= 75 }}">{{ '%.0f°C'|format(h.cpu_temp) if h.cpu_temp is not none else '—' }}</td>
+    <td class="num">{{ '%.0f%%'|format(h.load_pct) if h.load_pct is not none else '—' }}</td>
+    <td class="num">{{ '%.0f%%'|format(h.disk_pct) if h.disk_pct is not none else '—' }}</td>
+    <td class="num">{{ '%.0f%%'|format(h.mem_pct) if h.mem_pct is not none else '—' }}</td>
+    <td class="num">{{ h.participants if h.participants is not none else '—' }}</td>
+    <td class="num">{{ '%.1f%%'|format(h.loss_max_pct) if h.loss_max_pct is not none else '—' }}</td>
+    <td>{% if h.tunnel_ok is none %}<span class="muted">—</span>{% else %}<span class="badge {{ 'b-ok' if h.tunnel_ok else 'b-bad' }}">{{ 'up' if h.tunnel_ok else 'down' }}</span>{% endif %}</td>
+    <td class="mono small">{{ h.lan_ip or '—' }}</td>
+    <td class="small muted">{{ h.app_version or '—' }}</td>
+    <td class="num muted">{{ (h.uptime // 3600) ~ ' h' if h.uptime is not none else '—' }}</td>
+  </tr>{% else %}<tr><td colspan="11">{{ empty('clock', 'No heartbeats yet', 'The device sends one every 30 seconds once it is online.') }}</td></tr>{% endfor %}
   </tbody></table>
+  </div>
 </div>
 
 <div class="card">
-  <h2>History</h2>
+  <div class="card-headrow"><h2>History</h2><a class="small" href="/audit">Audit log</a></div>
   <table><tbody>
-  {% for a in history %}<tr><td>{{ a.ts|dt }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td><td class="muted small">{{ a.detail or '' }}</td></tr>
-  {% else %}<tr><td class="empty">Nothing yet.</td></tr>{% endfor %}
+  {% for a in history %}<tr><td class="nowrap muted">{{ a.ts|dt }}</td><td>{{ a.actor }}</td><td><span class="badge b-off mono">{{ a.action }}</span></td><td class="muted small">{{ a.detail or '' }}</td></tr>
+  {% else %}<tr><td>{{ empty('clock', 'Nothing yet') }}</td></tr>{% endfor %}
   </tbody></table>
 </div>
 {% endblock %}

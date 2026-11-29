@@ -1,11 +1,14 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head, empty with context %}
 {% block content %}
-<h1>Audit log</h1>
-<p class="muted">Last 300 actions.</p>
+{{ page_head('Audit log', 'The last 300 actions by superadmins and devices. Entries cannot be edited or deleted.') }}
+<div class="table-wrap">
 <table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th><th>Detail</th></tr></thead><tbody>
-{% for a in rows %}<tr><td>{{ a.ts|dt }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td>
-  <td class="mono">{% if a.target and a.target.startswith('dev_') %}<a href="/devices/{{ a.target }}">{{ a.target }}</a>{% else %}{{ a.target }}{% endif %}</td>
-  <td class="mono small">{{ a.ip or '' }}</td><td class="muted small">{{ a.detail or '' }}</td></tr>
-{% else %}<tr><td colspan="6" class="empty">Empty.</td></tr>{% endfor %}
+{% for a in rows %}<tr>
+  <td class="nowrap muted">{{ a.ts|dt }}</td><td>{{ a.actor }}</td><td><span class="badge b-off mono">{{ a.action }}</span></td>
+  <td class="mono small">{% if a.target and a.target.startswith('dev_') %}<a href="/devices/{{ a.target }}">{{ a.target }}</a>{% else %}{{ a.target }}{% endif %}</td>
+  <td class="mono small muted">{{ a.ip or '' }}</td><td class="muted small">{{ a.detail or '' }}</td>
+</tr>{% else %}<tr><td colspan="6">{{ empty('clock', 'Nothing logged yet') }}</td></tr>{% endfor %}
 </tbody></table>
+</div>
 {% endblock %}

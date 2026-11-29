@@ -1,3 +1,46 @@
+{% macro ico(name) -%}
+<svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{%- if name == 'plus' %}<path d="M12 5v14M5 12h14"/>
+{%- elif name == 'back' %}<path d="m12 19-7-7 7-7M19 12H5"/>
+{%- elif name == 'edit' %}<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+{%- elif name == 'download' %}<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+{%- elif name == 'print' %}<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>
+{%- elif name == 'pause' %}<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>
+{%- elif name == 'play' %}<path d="m6 3 14 9-14 9Z"/>
+{%- elif name == 'qr' %}<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>
+{%- elif name == 'devices' %}<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+{%- elif name == 'file' %}<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>
+{%- elif name == 'image' %}<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>
+{%- elif name == 'clock' %}<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
+{%- elif name == 'alert' %}<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
+{%- elif name == 'lock' %}<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+{%- endif %}</svg>
+{%- endmacro %}
+
+{% macro page_head(title, sub=None, back=None, back_label=None) -%}
+<div class="page-head">
+  <div>
+    {% if back %}<a class="crumb" href="{{ back }}">{{ ico('back') }}{{ back_label }}</a>{% endif %}
+    <h1>{{ title }}</h1>
+    {% if sub %}<p class="page-sub">{{ sub }}</p>{% endif %}
+  </div>
+  {% if caller %}<div class="page-actions">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro empty(icon, title, text=None) -%}
+<div class="empty-state">{{ ico(icon) }}<b>{{ title }}</b>{% if text %}<p>{{ text }}</p>{% endif %}</div>
+{%- endmacro %}
+
+{% macro contract_badge(c, today=None) -%}
+{% set overdue = today and c.status == 'active' and c.end_date < today %}
+<span class="badge {{ 'b-warn' if overdue else {'active': 'b-ok', 'suspended': 'b-warn', 'expired': 'b-off'}.get(c.status, '') }}">{{ 'overdue' if overdue else c.status }}</span>
+{%- endmacro %}
+
+{% macro yesno(v, yes='Yes', no='No') -%}
+<span class="badge {{ 'b-ok' if v else 'b-off' }}">{{ yes if v else no }}</span>
+{%- endmacro %}
+
 {% macro csrf_field() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 
 {% macro license_badge(status) -%}

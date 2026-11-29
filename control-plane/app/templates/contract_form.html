@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field with context %}
+{% from "_macros.html" import csrf_field, page_head with context %}
 {% block content %}
-<h1>{{ 'Edit contract' if contract else 'New contract' }}</h1>
+{{ page_head('Edit contract' if contract else 'New contract', 'Which device a client rents, on which plan, and for how long.', '/contracts', 'Contracts') }}
 {% set sel_client = (contract.client_id if contract else (preset.client_id|int if preset.client_id else none)) %}
 {% set sel_device = (contract.device_id if contract else (preset.device_id|int if preset.device_id else none)) %}
 <form method="post" action="{{ '/contracts/%d'|format(contract.id) if contract else '/contracts' }}" class="card narrow">
@@ -27,7 +27,7 @@
   <label>Status
     <select name="status">{% for s in statuses %}<option {{ 'selected' if contract and s == contract.status }}>{{ s }}</option>{% endfor %}</select>
   </label>
-  <p class="muted small">An active contract sets the device's client and plan. A device only gets an active licence while an active contract covers today.</p>
-  <button class="primary">Save</button>
+  <div class="note">An active contract sets the device's client and plan. A device only gets an active licence while an active contract covers today.</div>
+  <div class="form-actions"><button class="primary">{{ 'Save changes' if contract else 'Create contract' }}</button><a class="button" href="/contracts">Cancel</a></div>
 </form>
 {% endblock %}

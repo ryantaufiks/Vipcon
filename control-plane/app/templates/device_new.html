@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field with context %}
+{% from "_macros.html" import csrf_field, page_head with context %}
 {% block content %}
-<h1>New device</h1>
+{{ page_head('New device', 'Creates the device\'s identity: its secret, a claim code and the label to print. Do this before flashing the SD card.', '/devices', 'Devices') }}
 <form method="post" action="/devices" class="card narrow">
   {{ csrf_field() }}
   <label>Label (optional) <input name="label" placeholder="e.g. Level 12 boardroom"></label>
@@ -20,7 +20,7 @@
       {% for m in modes %}<option value="{{ m }}">{{ m }}</option>{% endfor %}
     </select>
   </label>
-  <p class="muted small">After creation, <code>device.json</code>, the claim code and the QR code are shown only once. Save them before leaving the page.</p>
-  <button class="primary">Create device</button>
+  <div class="note note-warn">After creation, <code>device.json</code>, the claim code and the QR label are shown only once. Save them before leaving the page.</div>
+  <div class="form-actions"><button class="primary">Create device</button><a class="button" href="/devices">Cancel</a></div>
 </form>
 {% endblock %}

@@ -1,3 +1,4 @@
+from datetime import date
 import hmac
 import os
 from urllib.parse import quote, unquote
@@ -77,6 +78,7 @@ async def check_csrf(request: Request):
 
 def render(request: Request, name, status_code=200, **context):
     flash = request.cookies.get(FLASH_COOKIE)
+    context.setdefault("today", date.today())
     context.update(
         request=request,
         admin=getattr(request.state, "admin", None),

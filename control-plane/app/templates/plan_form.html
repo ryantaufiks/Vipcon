@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field with context %}
+{% from "_macros.html" import csrf_field, page_head with context %}
 {% block content %}
-<h1>{{ 'Edit plan' if plan else 'New plan' }}</h1>
+{{ page_head('Edit plan' if plan else 'New plan', 'Limits and features a contract on this plan includes.', '/plans', 'Plans') }}
 <form method="post" action="{{ '/plans/%d'|format(plan.id) if plan else '/plans' }}" class="card narrow">
   {{ csrf_field() }}
   <label>Name <input name="name" value="{{ plan.name if plan else '' }}" required></label>
@@ -17,9 +17,9 @@
     <label>Max users <input type="number" name="max_users" min="1" max="1000" value="{{ plan.max_users if plan else 20 }}"></label>
     <label>Max concurrent meetings <input type="number" name="max_concurrent_meetings" min="1" max="50" value="{{ plan.max_concurrent_meetings if plan else 5 }}"></label>
   </div>
-  <label class="check"><input type="checkbox" name="e2ee_default" {{ 'checked' if plan and (plan.features or {}).get('e2ee_default') }}> E2EE on by default</label>
-  <label class="check"><input type="checkbox" name="internet_access" {{ 'checked' if plan and (plan.features or {}).get('internet_access') }}> Internet access (one public meeting link per device, guests can join from anywhere)</label>
-  <label class="check"><input type="checkbox" name="active" {{ 'checked' if not plan or plan.active }}> Active plan (can be chosen for new devices)</label>
-  <button class="primary">Save</button>
+  <label class="check"><input type="checkbox" name="e2ee_default" {{ 'checked' if plan and (plan.features or {}).get('e2ee_default') }}><span>End-to-end encryption on by default<span class="check-desc">New meetings start encrypted in the browser; the device relays media it cannot read.</span></span></label>
+  <label class="check"><input type="checkbox" name="internet_access" {{ 'checked' if plan and (plan.features or {}).get('internet_access') }}><span>Internet access<span class="check-desc">One public meeting link per device; guests can join from anywhere through the VIPCON relay.</span></span></label>
+  <label class="check"><input type="checkbox" name="active" {{ 'checked' if not plan or plan.active }}><span>Active<span class="check-desc">Can be chosen for new devices and contracts.</span></span></label>
+  <div class="form-actions"><button class="primary">{{ 'Save changes' if plan else 'Create plan' }}</button><a class="button" href="/plans">Cancel</a></div>
 </form>
 {% endblock %}
