@@ -75,3 +75,9 @@ DEVICE_BACKUP_KEEP = int(env("DEVICE_BACKUP_KEEP", "7"))
 
 if not SECRET_KEY:
     raise RuntimeError("SECRET_KEY is required (generate one with: openssl rand -hex 32)")
+
+# Over-the-air updates: uploaded release bundles, and the public key they must be signed with
+# (scripts/release-key.sh writes it; the private key never comes to the server).
+RELEASE_DIR = env("RELEASE_DIR", "/data/releases")
+RELEASE_PUBLIC_KEY = env("RELEASE_PUBLIC_KEY", os.path.join(os.path.dirname(__file__), "release_pub.pem"))
+RELEASE_MAX_BYTES = int(env("RELEASE_MAX_BYTES", str(200 * 1024 * 1024)))

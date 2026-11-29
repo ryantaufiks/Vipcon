@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field, license_badge, status_badge, online_dot, alert_list, ico, empty, contract_badge with context %}
+{% from "_macros.html" import csrf_field, license_badge, status_badge, online_dot, alert_list, ico, empty, contract_badge, update_badge with context %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -92,6 +92,22 @@
   <div class="form-actions"><button class="primary">Save</button></div>
 </form>
 
+<form method="post" action="/devices/{{ device.device_id }}/release" class="card">
+  {{ csrf_field() }}
+  <div class="card-headrow"><h2>Software</h2><a class="small" href="/releases">Releases</a></div>
+  <dl>
+    <dt>Running</dt><dd class="mono">{{ row.hb.app_version if row.hb and row.hb.app_version else '—' }}</dd>
+    <dt>Should run</dt><dd class="mono">{{ wanted_release.version if wanted_release else '—' }}{% if device.release_pin_id %} <span class="badge b-off">pinned</span>{% endif %}</dd>
+    <dt>Last update</dt><dd>{{ update_badge(device) }}</dd>
+  </dl>
+  <label>Version for this device
+    <select name="release_id"><option value="">Follow the rollout</option>
+      {% for r in releases %}<option value="{{ r.id }}" {{ 'selected' if r.id == device.release_pin_id }}>{{ r.version }}{{ ' (rolled out)' if r.rollout_all }}</option>{% endfor %}
+    </select>
+  </label>
+  <div class="form-actions"><button class="primary">Save</button></div>
+</form>
+
 <div class="card">
   <h2>Manage</h2>
   <div class="actions">
@@ -110,6 +126,7 @@
       {{ csrf_field() }}<button>{{ ico('qr') }}New claim QR</button>
     </form>
     <a class="button" href="/contracts/new?device_id={{ device.id }}{% if device.client_id %}&client_id={{ device.client_id }}{% endif %}">{{ ico('plus') }}New contract</a>
+    <a class="button" href="/devices/{{ device.device_id }}/card">{{ ico('print') }}Handover card</a>
     {% endif %}
   </div>
 </div>

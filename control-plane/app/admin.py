@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from sqlalchemy import func
 
 import cloudflare
-from config import COOKIE_SECURE, SESSION_HOURS
+from config import COOKIE_SECURE, RELEASE_MAX_BYTES, SESSION_HOURS, SITE_CONTACT_EMAIL
 from db import get_db
 from models import (
     CONNECTIVITY_MODES,
@@ -22,12 +22,18 @@ from models import (
     Device,
     Heartbeat,
     Plan,
+    Release,
     SuperAdmin,
     aware,
     now,
 )
 from security import SESSION_COOKIE, create_session, hash_password, sha256_hex, verify_password, verify_totp
 from services import (
+    qr_data_uri,
+    ReleaseError,
+    add_release,
+    delete_release,
+    wanted_release,
     audit,
     create_device,
     current_contract,
@@ -539,6 +545,8 @@ def device_detail(device_id: str, request: Request, admin=Depends(current_admin)
         public_taken=public_name_taken(db, device),
         plan_internet=plan_has_internet(device_plan(db, device)),
         internet_allowed=internet_allowed(db, device),
+        releases=db.query(Release).order_by(Release.id.desc()).all(),
+        wanted_release=wanted_release(db, device),
         **device_form_context(db),
     )
 
@@ -754,3 +762,92 @@ async def contract_update(contract_id: int, request: Request, admin=Depends(curr
 def audit_log(request: Request, admin=Depends(current_admin), db=Depends(get_db)):
     rows = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(300).all()
     return render(request, "audit.html", rows=rows)
+
+
+# ---------------------------------------------------------------- over-the-air releases
+
+
+@router.get("/releases")
+def releases(request: Request, admin=Depends(current_admin), db=Depends(get_db)):
+    rows = db.query(Release).order_by(Release.id.desc()).all()
+    devices = db.query(Device).filter(Device.status != "revoked").order_by(Device.id).all()
+    latest = {}
+    for d in device_rows(db, devices):
+        want = wanted_release(db, d["device"])
+        latest[d["device"].id] = want.version if want else None
+    return render(request, "releases.html", releases=rows, rows=device_rows(db, devices), wanted=latest)
+
+
+@router.post("/releases")
+async def release_upload(request: Request, admin=Depends(current_admin), db=Depends(get_db)):
+    form = await check_csrf(request)
+    bundle, sig = form.get("bundle"), form.get("signature")
+    if not hasattr(bundle, "read") or not hasattr(sig, "read"):
+        return redirect("/releases", "Choose both files: the .tar.gz and its .sig.")
+    data = await bundle.read(RELEASE_MAX_BYTES + 1)
+    if len(data) > RELEASE_MAX_BYTES:
+        return redirect("/releases", "Release rejected: the file is too large.")
+    try:
+        release = add_release(db, bundle.filename, data, await sig.read(200), str(form.get("notes") or ""), admin.email)
+    except ReleaseError as e:
+        db.rollback()
+        return redirect("/releases", f"Release rejected: {e}")
+    audit(db, admin.email, "release.uploaded", release.version, client_ip(request), sha256=release.sha256, size=release.size)
+    db.commit()
+    return redirect("/releases", f"Release {release.version} uploaded and verified. Roll it out when ready.")
+
+
+@router.post("/releases/{release_id}")
+async def release_action(release_id: int, request: Request, admin=Depends(current_admin), db=Depends(get_db)):
+    form = await check_csrf(request)
+    release = get_or_404(db, Release, release_id)
+    action = str(form.get("action") or "")
+    if action == "rollout":
+        release.rollout_all = True
+        message = f"{release.version} is rolled out: devices install it the next night (or now, if urgent), when no meeting runs."
+    elif action == "stop":
+        release.rollout_all = False
+        message = f"Rollout of {release.version} stopped. Devices that already installed it keep it."
+    elif action == "urgent":
+        release.urgent = not release.urgent
+        message = f"{release.version}: " + ("install as soon as no meeting runs." if release.urgent else "install at night only.")
+    elif action == "retry":
+        release.attempt = (release.attempt or 1) + 1
+        message = f"Devices where {release.version} failed will try it again."
+    elif action == "delete":
+        version = release.version
+        delete_release(db, release)
+        audit(db, admin.email, "release.deleted", version, client_ip(request))
+        db.commit()
+        return redirect("/releases", f"Release {version} deleted.")
+    else:
+        raise HTTPException(400, "unknown action")
+    audit(db, admin.email, f"release.{action}", release.version, client_ip(request))
+    db.commit()
+    return redirect("/releases", message)
+
+
+@router.post("/devices/{device_id}/release")
+async def device_release_pin(device_id: str, request: Request, admin=Depends(current_admin), db=Depends(get_db)):
+    form = await check_csrf(request)
+    device = find_device(db, device_id)
+    pin = optional_id(form, "release_id")
+    release = get_or_404(db, Release, pin) if pin else None
+    device.release_pin_id = release.id if release else None
+    audit(db, admin.email, "device.release_pin", device.device_id, client_ip(request),
+          release=release.version if release else "follow rollout")
+    db.commit()
+    return redirect(f"/devices/{device.device_id}",
+                    f"This device will install {release.version}." if release else "This device follows the rollout again.")
+
+
+@router.get("/devices/{device_id}/card")
+def device_handover_card(device_id: str, request: Request, admin=Depends(current_admin), db=Depends(get_db)):
+    """A printable card that goes in the box: how the client connects, activates and recovers the
+    device. It holds no secrets (the activation code is only on the device's screen and label)."""
+    device = find_device(db, device_id)
+    fqdn = device_fqdn(device)
+    office = f"https://{fqdn}/admin" if fqdn else None
+    public = f"https://{device.public_dns}" if device.public_dns and internet_allowed(db, device) else None
+    return render(request, "handover_card.html", device=device, office=office, public=public,
+                  office_qr=qr_data_uri(office) if office else None, contact=SITE_CONTACT_EMAIL)

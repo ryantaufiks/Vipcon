@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Vipcon appliance self-test: is this device ready to hand over (and is it still healthy)?
+
+    sudo vipcon-selftest            one pass
+    sudo vipcon-selftest --wait     retry the network checks for up to 5 minutes (first boot)
+    sudo vipcon-selftest --json     machine-readable (used by vipcon-handover)
+
+Exit status: 0 when nothing FAILed, 1 otherwise. Standard library only.
+"""
+
+import argparse
+import json
+import os
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+
+ETC = "/etc/appliance"
+OPT = "/opt/appliance"
+PASS, WARN, FAIL, INFO = "PASS", "WARN", "FAIL", "INFO"
+RESULTS = []
+
+# Listeners expected on the network. The firewall (vipcon-firewall) already decides who can reach
+# them; this is a second look for anything new that listens.
+LAN_TCP = {22: "ssh (Tailscale only after handover)", 80: "caddy", 443: "caddy", 7881: "livekit media"}
+LAN_UDP = {443: "caddy http/3", 7882: "livekit media", 41641: "tailscale", 68: "dhcp", 546: "dhcpv6", 5353: "mdns"}
+EPHEMERAL_OK = {"cloudflared", "tailscaled", "livekit-server", "NetworkManager", "dhclient", "systemd-timesyn"}
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def run(args, timeout=20):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def http(url, timeout=8, verify=True):
+    ctx = ssl.create_default_context() if verify else ssl._create_unverified_context()
+    # Cloudflare turns away Python's default User-Agent, so the public-link check would always fail.
+    req = urllib.request.Request(url, headers={"User-Agent": "vipcon-selftest"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            return r.status, r.read(4096).decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+    except Exception as e:  # noqa: BLE001 - any failure is a failed check
+        return 0, str(e)
+
+
+def check(group, name, status, detail=""):
+    RESULTS.append({"group": group, "check": name, "status": status, "detail": detail})
+
+
+# ---------------------------------------------------------------- checks
+
+
+def services():
+    for unit, required in (("docker", True), ("appliance", True), ("vipcon-kiosk", True),
+                           ("vipcon-netsetup", True), ("vipcon-livekit-restart.path", True),
+                           ("vipcon-firewall", True), ("vipcon-wg.path", True),
+                           ("tailscaled", True), ("vipcon-cleanup.timer", False)):
+        code, out, _ = run(["systemctl", "is-active", unit])
+        ok = out == "active"
+        check("Services", unit, PASS if ok else (FAIL if required else WARN), out or "unknown")
+    code, out, _ = run(["docker", "compose", "-f", f"{OPT}/docker-compose.yml", "ps", "--format", "json"])
+    running = set()
+    try:  # one JSON array, or one object per line, depending on the Compose version
+        items = json.loads(out)
+        items = items if isinstance(items, list) else [items]
+    except ValueError:
+        items = []
+        for line in out.splitlines():
+            try:
+                items.append(json.loads(line))
+            except ValueError:
+                pass
+    for c in items:
+        if c.get("State") == "running":
+            running.add(c.get("Service"))
+    for svc in ("livekit", "app", "caddy", "agent"):
+        check("Services", f"container {svc}", PASS if svc in running else FAIL,
+              "running" if svc in running else "not running")
+
+
+def provisioning():
+    dev = read(f"{ETC}/device_id")
+    check("Device", "provisioned", PASS if dev and read(f"{ETC}/device_secret") else FAIL, dev or "no device_id")
+    check("Device", "release", INFO, read(f"{ETC}/version") or "unknown")
+    st = os.stat(f"{ETC}/device_secret") if os.path.exists(f"{ETC}/device_secret") else None
+    check("Device", "secrets root-only", PASS if st and (st.st_mode & 0o077) == 0 else FAIL,
+          oct(st.st_mode & 0o777) if st else "missing")
+
+
+def control_plane():
+    try:
+        state = json.loads(read(f"{ETC}/kiosk/state.json", "{}") or "{}")
+    except ValueError:
+        state = {}
+    age = time.time() - float(state.get("updated_at") or 0)
+    check("Control plane", "heartbeat", PASS if age < 120 else FAIL,
+          f"last answer {int(age)} s ago" if age < 10 ** 8 else "never")
+    lic = state.get("license_status")
+    check("Control plane", "licence", PASS if lic == "active" else WARN if lic == "no_contract" else FAIL,
+          lic or "unknown (no answer yet)")
+    claimed = state.get("claimed")
+    check("Control plane", "activation", INFO, "claimed by the client" if claimed else
+          "not claimed yet (the client scans the activation QR)")
+
+
+def lan_name():
+    fqdn, lan_ip = read(f"{ETC}/site_fqdn"), read(f"{ETC}/lan_ip")
+    if not fqdn:
+        check("Office network", "device name", FAIL, "no name yet (waits for the first heartbeat)")
+        return
+    check("Office network", "device name", PASS, fqdn)
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(fqdn, 443, socket.AF_INET)}
+    except OSError as e:
+        addrs = set()
+        check("Office network", "DNS", FAIL, str(e))
+    else:
+        check("Office network", "DNS", PASS if lan_ip in addrs else FAIL,
+              f"{fqdn} -> {', '.join(sorted(addrs))} (LAN IP {lan_ip})")
+    code, out, _ = run(["openssl", "x509", "-noout", "-enddate", "-in", f"{ETC}/tls/fullchain.pem"])
+    if code == 0:
+        end = out.split("=", 1)[-1]
+        days = None
+        rc, ts, _ = run(["date", "-d", end, "+%s"])
+        if rc == 0:
+            days = int((int(ts) - time.time()) / 86400)
+        check("Office network", "certificate", PASS if days and days > 14 else WARN, f"valid until {end}")
+    else:
+        check("Office network", "certificate", FAIL, "not issued yet")
+    status, _ = http(f"https://{fqdn}/api/v1/claim/status")
+    check("Office network", "HTTPS (trusted)", PASS if status == 200 else FAIL,
+          f"https://{fqdn} -> {status or 'no answer'}")
+
+
+def local_services():
+    status, _ = http("http://127.0.0.1:8000/healthz", verify=False)
+    check("Services", "device app", PASS if status == 200 else FAIL, f"healthz {status}")
+    status, _ = http("http://127.0.0.1:7880/", verify=False)
+    check("Services", "meeting server", PASS if status == 200 else FAIL, f"{status}")
+    # The device app's own view (what the Health page and the console see).
+    status, body = http("http://127.0.0.1:8000/api/v1/internal/health-summary", verify=False)
+    try:
+        summary = json.loads(body) if status == 200 else {}
+    except ValueError:
+        summary = {}
+    ok = summary.get("livekit_ok") is True
+    check("Services", "health summary", PASS if ok else FAIL,
+          f"{summary.get('meetings_active', 0)} meeting(s), {summary.get('participants', 0)} people" if ok
+          else f"meeting server not reachable from the app ({status})")
+    now = ((summary.get("throttled") or {}).get("now") or []) if ok else []
+    if now:
+        check("Hardware", "power and heat", WARN, "throttled: " + ", ".join(now))
+
+
+def internet():
+    public = read(f"{ETC}/public_fqdn")
+    if not public:
+        check("Internet access", "public link", INFO, "off (enable it in the console for guests outside the office)")
+        return
+    status, _ = http("http://127.0.0.1:20241/ready", verify=False)
+    check("Internet access", "Cloudflare tunnel", PASS if status == 200 else FAIL, f"cloudflared ready {status}")
+    status, _ = http(f"https://{public}/now")
+    check("Internet access", "public link", PASS if status == 200 else FAIL, f"https://{public} -> {status}")
+    lk = read(f"{ETC}/livekit.yaml")
+    check("Internet access", "media relay (TURN)", PASS if "turn_servers:" in lk else WARN,
+          "configured" if "turn_servers:" in lk else "not configured yet (agent applies it between meetings)")
+    # The tunnel the relay reaches this device through (handshake age as the server sees it).
+    try:
+        status = json.loads(read(f"{ETC}/status.json", "{}") or "{}")
+    except ValueError:
+        status = {}
+    wg = status.get("wireguard") or {}
+    if not wg.get("address"):
+        check("Internet access", "relay tunnel (WireGuard)", WARN, "not set up yet (agent configures it after the first heartbeat)")
+    else:
+        age = wg.get("handshake_age")
+        if age is not None and wg.get("reported_at"):
+            age += max(0, time.time() - wg["reported_at"])
+        check("Internet access", "relay tunnel (WireGuard)", PASS if age is not None and age < 180 else FAIL,
+              f"{wg['address']}, handshake {int(age)} s ago" if age is not None else f"{wg['address']}, no handshake yet")
+
+
+def network_hardening():
+    """Phase 2: the firewall, UDP buffers and where the media port listens (vipcon-netcheck)."""
+    code, out, err = run(["vipcon-netcheck"])
+    if not out:
+        check("Network", "vipcon-netcheck", FAIL, err or "not installed")
+        return
+    for line in out.splitlines():
+        status, _, detail = line.partition(" ")
+        check("Network", detail.strip(), PASS if status == "ok" else FAIL)
+
+
+def ports():
+    code, out, _ = run(["ss", "-lntupH"])
+    if code != 0:
+        check("Ports", "listeners", WARN, "ss failed (run as root)")
+        return
+    ts_ips = set(run(["tailscale", "ip"])[1].split())
+    wg_port = run(["wg", "show", "wg-vipcon", "listen-port"])[1].strip()  # kernel socket: no process name
+    bad = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        proto, local = parts[0], parts[4]
+        proc = re.search(r'users:\(\("([^"]+)"', line)
+        proc = proc.group(1) if proc else "?"
+        host, _, port = local.rpartition(":")
+        host = host.split("%")[0].strip("[]")  # [fd7a::1]%tailscale0 -> fd7a::1
+        port = int(port) if port.isdigit() else -1
+        if host in ("127.0.0.1", "::1") or host.startswith("127.") or host in ts_ips or host.startswith("fe80"):
+            continue
+        allowed = LAN_TCP if proto == "tcp" else LAN_UDP
+        if port in allowed or (proto == "udp" and (proc in EPHEMERAL_OK or str(port) == wg_port)):
+            continue
+        bad.append(f"{proto} {local} ({proc})")
+    check("Ports", "network listeners", PASS if not bad else WARN,
+          "only Caddy, meeting media, Tailscale, WireGuard" if not bad else "unexpected: " + "; ".join(bad))
+
+
+def hardware():
+    check("Hardware", "LCD framebuffer", PASS if os.path.exists("/dev/fb0") else FAIL,
+          "/dev/fb0" if os.path.exists("/dev/fb0") else "missing (LCD driver; reboot after setup?)")
+    touch = "ADS7846" in read("/proc/bus/input/devices")
+    check("Hardware", "touch panel", PASS if touch else FAIL, "ADS7846" if touch else "not detected")
+    temp = read("/sys/class/thermal/thermal_zone0/temp")
+    if temp.isdigit():
+        c = int(temp) / 1000
+        check("Hardware", "temperature", PASS if c < 70 else WARN if c < 80 else FAIL, f"{c:.0f} °C")
+    st = os.statvfs("/")
+    free_gb = st.f_bavail * st.f_frsize / 1e9
+    check("Hardware", "free disk", PASS if free_gb > 3 else WARN if free_gb > 1 else FAIL, f"{free_gb:.1f} GB")
+
+
+def hardening():
+    daemon = read("/etc/docker/daemon.json")
+    check("Hardening", "container log limits", PASS if '"max-size"' in daemon else FAIL, "3 x 10 MB" if daemon else "none")
+    check("Hardening", "journal limit", PASS if os.path.exists("/etc/systemd/journald.conf.d/vipcon.conf") else FAIL)
+    _, wd, _ = run(["systemctl", "show", "-p", "RuntimeWatchdogUSec", "--value"])
+    check("Hardening", "hardware watchdog", PASS if wd and wd not in ("0", "infinity") else FAIL, wd)
+    sshd = read("/etc/ssh/sshd_config.d/90-vipcon.conf")
+    locked = "PasswordAuthentication no" in sshd
+    check("Hardening", "handover lock", PASS if locked else INFO,
+          "SSH keys only (and over Tailscale only: firewall)" if locked else "not locked yet (run vipcon-handover)")
+
+
+def tailscale():
+    code, out, _ = run(["tailscale", "status", "--json"])
+    try:
+        st = json.loads(out) if code == 0 else {}
+    except ValueError:
+        st = {}
+    state = st.get("BackendState", "not running")
+    name = (st.get("Self") or {}).get("HostName", "")
+    ip = ", ".join((st.get("Self") or {}).get("TailscaleIPs", [])[:1])
+    check("Remote support", "Tailscale", PASS if state == "Running" else FAIL,
+          f"{name} {ip}" if state == "Running" else state)
+
+
+NETWORK_CHECKS = ("Control plane", "Office network", "Internet access")
+
+
+def run_all():
+    RESULTS.clear()
+    for fn in (services, local_services, provisioning, control_plane, lan_name, internet, network_hardening,
+               ports, tailscale, hardware, hardening):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - one broken check must not hide the others
+            check("Self-test", fn.__name__, FAIL, f"error: {e}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--wait", action="store_true")
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args()
+    if os.geteuid() != 0:
+        print("run as root: sudo vipcon-selftest", file=sys.stderr)
+        return 2
+    deadline = time.time() + (300 if a.wait else 0)
+    while True:
+        run_all()
+        pending = [r for r in RESULTS if r["status"] == FAIL and r["group"] in NETWORK_CHECKS]
+        if not pending or time.time() >= deadline:
+            break
+        if not a.json:
+            print(f"waiting for: {', '.join(r['check'] for r in pending)} …", flush=True)
+        time.sleep(15)
+    failed = any(r["status"] == FAIL for r in RESULTS)
+    if a.json:
+        print(json.dumps({"ok": not failed, "results": RESULTS}, indent=2))
+        return 1 if failed else 0
+    colors = {PASS: "\033[32m", WARN: "\033[33m", FAIL: "\033[31m", INFO: "\033[36m"}
+    tty = sys.stdout.isatty()
+    group = None
+    for r in RESULTS:
+        if r["group"] != group:
+            group = r["group"]
+            print(f"\n{group}")
+        tag = f"{colors[r['status']]}{r['status']}\033[0m" if tty else r["status"]
+        print(f"  {tag:<4}  {r['check']:<24} {r['detail']}")
+    counts = {s: sum(r["status"] == s for r in RESULTS) for s in (PASS, WARN, FAIL)}
+    print(f"\n{counts[PASS]} passed, {counts[WARN]} warnings, {counts[FAIL]} failed"
+          + ("  ->  NOT ready for handover" if failed else "  ->  ready"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

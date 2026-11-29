@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 import qrcode
 
 from config import CONTROL_PLANE_URL, LICENSE_TTL_DAYS, ONLINE_WINDOW_SECONDS, ROOT_DOMAIN
-from models import AuditLog, Contract, Device, LicenseToken, aware, now
+from models import AuditLog, Contract, Device, LicenseToken, Release, aware, now
 from security import LICENSE_PUBLIC_PEM, encrypt_secret, sha256_hex, sign_license
 
 
@@ -614,3 +614,104 @@ def device_alerts(db, device, hb, online, wg_age=None, wg_expected=False):
         add("bad", "Media relay tunnel (WireGuard) down")
     alerts.sort(key=lambda a: a["level"] != "bad")
     return alerts
+
+
+# ---------------------------------------------------------------- over-the-air releases
+
+RELEASE_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,62}$")
+RELEASE_NAME_RE = re.compile(r"^vipcon-device-(?P<version>[0-9A-Za-z][0-9A-Za-z._-]{0,62})\.tar\.gz$")
+
+
+class ReleaseError(ValueError):
+    pass
+
+
+def release_public_key():
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    from config import RELEASE_PUBLIC_KEY
+
+    with open(RELEASE_PUBLIC_KEY, "rb") as f:
+        return load_pem_public_key(f.read())
+
+
+def release_path(version):
+    from config import RELEASE_DIR
+
+    if not RELEASE_VERSION_RE.match(version or ""):
+        raise ReleaseError("invalid version")
+    return os.path.join(RELEASE_DIR, f"vipcon-device-{version}.tar.gz")
+
+
+def add_release(db, filename, data, signature, notes, uploaded_by):
+    """Store an uploaded bundle once its Ed25519 signature checks out against the release key.
+    The version comes from the file name scripts/make-release.sh gives it; the device checks it
+    again against the VERSION inside before installing."""
+    import base64
+
+    from cryptography.exceptions import InvalidSignature
+
+    m = RELEASE_NAME_RE.match(os.path.basename(filename or ""))
+    if not m:
+        raise ReleaseError("the file must be named vipcon-device-<version>.tar.gz (as make-release.sh names it)")
+    version = m.group("version")
+    if len(signature) != 64:
+        raise ReleaseError("the signature must be the 64-byte .sig file from make-release.sh")
+    if data[:2] != b"\x1f\x8b":
+        raise ReleaseError("not a .tar.gz file")
+    try:
+        release_public_key().verify(signature, data)
+    except InvalidSignature:
+        raise ReleaseError("the signature does not match this file and the release key")
+    if db.query(Release).filter_by(version=version).first():
+        raise ReleaseError(f"release {version} already exists")
+    path = release_path(version)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(path + ".tmp", path)
+    release = Release(version=version, sha256=hashlib.sha256(data).hexdigest(), size=len(data),
+                      signature=base64.b64encode(signature).decode(), notes=(notes or "").strip()[:2000] or None,
+                      uploaded_by=uploaded_by)
+    db.add(release)
+    db.flush()
+    return release
+
+
+def delete_release(db, release):
+    try:
+        os.remove(release_path(release.version))
+    except OSError:
+        pass
+    db.query(Device).filter_by(release_pin_id=release.id).update({"release_pin_id": None})
+    db.delete(release)
+
+
+def wanted_release(db, device):
+    """The release this device should run: its pin, else the newest one rolled out to all."""
+    if device.release_pin_id:
+        return db.get(Release, device.release_pin_id)
+    return db.query(Release).filter_by(rollout_all=True).order_by(Release.id.desc()).first()
+
+
+def release_offer(db, device, running_version):
+    """What the heartbeat tells a device to fetch, or None when it already runs what it should."""
+    r = wanted_release(db, device)
+    if not r or r.version == running_version:
+        return None
+    return {"version": r.version, "sha256": r.sha256, "size": r.size, "signature": r.signature,
+            "urgent": bool(r.urgent), "attempt": r.attempt or 1}
+
+
+UPDATE_STATES = ("staged", "waiting", "installing", "installed", "rolled_back", "failed")
+
+
+def record_update(device, report):
+    """The agent's report on the last update (numbers and short text only)."""
+    if not isinstance(report, dict) or report.get("state") not in UPDATE_STATES:
+        return
+    version = str(report.get("version") or "")[:64]
+    detail = str(report.get("detail") or "")[:300] or None
+    if (device.update_state, device.update_version, device.update_detail) != (report["state"], version, detail):
+        device.update_state, device.update_version, device.update_detail = report["state"], version, detail
+        device.update_at = now()

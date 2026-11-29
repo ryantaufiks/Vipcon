@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, page_head, ico, empty, update_badge with context %}
+{% block content %}
+{{ page_head('Releases', 'Signed software updates for the devices. A device installs a rolled-out release by itself, at night when no meeting runs (or as soon as none runs, if urgent), checks itself and rolls back if anything fails.') }}
+
+<div class="grid2">
+  <form method="post" action="/releases" enctype="multipart/form-data" class="card">
+    {{ csrf_field() }}
+    <h2>Upload a release</h2>
+    <p class="card-sub">Made with <code>scripts/make-release.sh</code> on the machine that holds the release key. The signature is checked here and again on every device.</p>
+    <label>Release bundle <span class="check-desc">vipcon-device-&lt;version&gt;.tar.gz</span><input type="file" name="bundle" accept=".gz,application/gzip" required></label>
+    <label>Signature <span class="check-desc">the matching .tar.gz.sig</span><input type="file" name="signature" accept=".sig" required></label>
+    <label>Notes <span class="check-desc">Optional: what changed.</span><textarea name="notes" rows="3" maxlength="2000"></textarea></label>
+    <div class="form-actions"><button class="primary">{{ ico('plus') }}Upload and verify</button></div>
+  </form>
+  <div class="card">
+    <h2>How an update runs</h2>
+    <ol class="steps-list">
+      <li>The device sees the release in its next heartbeat, downloads it over HTTPS and checks the SHA-256 and the Ed25519 signature.</li>
+      <li>It waits until no meeting is running, between 01:00 and 05:00 device time, or straight away for an urgent release.</li>
+      <li>It installs the release, then checks its services, the meeting server and the heartbeat for up to 5 minutes.</li>
+      <li>If any check fails it reinstalls the previous release and reports why. A failed version is not tried again until you press Retry.</li>
+    </ol>
+    <p class="muted small">Offline device: copy both files to a USB stick and run <code>sudo vipcon-update --from /media/…/vipcon-device-&lt;version&gt;.tar.gz</code>.</p>
+  </div>
+</div>
+
+<div class="section-head"><h2>Releases</h2></div>
+<div class="table-wrap">
+<table><thead><tr><th>Version</th><th>Uploaded</th><th class="num">Size</th><th>Rollout</th><th>Notes</th><th></th></tr></thead><tbody>
+{% for r in releases %}<tr>
+  <td class="nowrap"><b class="mono">{{ r.version }}</b><div class="muted small mono">{{ r.sha256[:12] }}</div></td>
+  <td class="nowrap muted small">{{ r.created_at|dt }}<div>{{ r.uploaded_by }}</div></td>
+  <td class="num">{{ '%.1f'|format(r.size / 1048576) }} MB</td>
+  <td><div class="stack">
+    <span class="badge {{ 'b-ok' if r.rollout_all else 'b-off' }}">{{ 'all devices' if r.rollout_all else 'not rolled out' }}</span>
+    {% if r.urgent %}<span class="badge b-warn">urgent</span>{% endif %}
+    {% if (r.attempt or 1) > 1 %}<span class="badge b-off">try {{ r.attempt }}</span>{% endif %}
+  </div></td>
+  <td class="muted small pre">{{ r.notes or '' }}</td>
+  <td class="nowrap"><div class="actions">
+    <form method="post" action="/releases/{{ r.id }}">{{ csrf_field() }}
+      {% if r.rollout_all %}<button name="action" value="stop">Stop rollout</button>
+      {% else %}<button class="primary" name="action" value="rollout" data-confirm="Roll {{ r.version }} out to every device without a pinned version?">Roll out</button>{% endif %}
+    </form>
+    <form method="post" action="/releases/{{ r.id }}">{{ csrf_field() }}<button name="action" value="urgent">{{ 'Night only' if r.urgent else 'Urgent' }}</button></form>
+    <form method="post" action="/releases/{{ r.id }}">{{ csrf_field() }}<button name="action" value="retry" title="Devices where it failed try again">Retry</button></form>
+    <form method="post" action="/releases/{{ r.id }}" data-confirm="Delete release {{ r.version }}? Devices that run it keep it.">{{ csrf_field() }}<button class="danger" name="action" value="delete">Delete</button></form>
+  </div></td>
+</tr>{% else %}<tr><td colspan="6">{{ empty('download', 'No releases yet', 'Upload one made with scripts/make-release.sh.') }}</td></tr>{% endfor %}
+</tbody></table>
+</div>
+
+<div class="section-head"><h2>Devices</h2></div>
+<div class="table-wrap">
+<table><thead><tr><th></th><th>Device</th><th>Running</th><th>Should run</th><th>Last update</th></tr></thead><tbody>
+{% for r in rows %}{% set d = r.device %}<tr>
+  <td class="dot-cell"><span class="dot {{ 'on' if r.online else 'off' }}"></span></td>
+  <td class="nowrap"><a class="mono" href="/devices/{{ d.device_id }}">{{ d.device_id }}</a>{% if d.label %}<div class="muted small">{{ d.label }}</div>{% endif %}</td>
+  <td class="mono small">{{ r.hb.app_version if r.hb and r.hb.app_version else '—' }}</td>
+  <td class="mono small">{% if wanted[d.id] %}{{ wanted[d.id] }}{% if d.release_pin_id %} <span class="badge b-off">pinned</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+  <td>{{ update_badge(d) }}</td>
+</tr>{% else %}<tr><td colspan="5">{{ empty('devices', 'No devices') }}</td></tr>{% endfor %}
+</tbody></table>
+</div>
+{% endblock %}

@@ -14,6 +14,7 @@ import tempfile
 import time
 from datetime import date, timedelta
 from html import unescape
+from urllib.parse import unquote
 
 import jwt
 import pyotp
@@ -1035,3 +1036,131 @@ def test_every_console_page_renders(client, admin):
     page = client.get("/").text
     assert f'/static/style.css?v={hashlib.sha256(css).hexdigest()[:12]}' in page and "/static/theme.js?v=" in page
     assert client.get("/static/img/vipcon-logo-light.png").status_code == 200
+
+
+def test_over_the_air_releases(client, admin, monkeypatch, tmp_path):
+    import base64
+    import hashlib
+    import io
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import config
+    from models import Device
+
+    key = Ed25519PrivateKey.generate()
+    pub = tmp_path / "release_pub.pem"
+    pub.write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    monkeypatch.setattr(config, "RELEASE_PUBLIC_KEY", str(pub))
+    monkeypatch.setattr(config, "RELEASE_DIR", str(tmp_path / "releases"))
+    bundle = b"\x1f\x8b" + os.urandom(4000)
+
+    def upload(name, data, sig):
+        return client.post("/releases", data={"csrf": admin, "notes": "test"}, follow_redirects=False,
+                           files={"bundle": (name, io.BytesIO(data), "application/gzip"), "signature": ("x.sig", io.BytesIO(sig))})
+
+    # Only bundles signed with the release key, named as make-release.sh names them.
+    assert "rejected" in unquote(upload("vipcon-device-1.2.0.tar.gz", bundle, os.urandom(64)).headers.get("set-cookie", ""))
+    assert "rejected" in unquote(upload("evil.tar.gz", bundle, key.sign(bundle)).headers.get("set-cookie", ""))
+    assert "rejected" in unquote(upload("vipcon-device-1.2.0.tar.gz", bundle + b"x", key.sign(bundle)).headers.get("set-cookie", ""))
+    r = upload("vipcon-device-1.2.0.tar.gz", bundle, key.sign(bundle))
+    assert r.status_code == 303 and "verified" in unquote(r.headers.get("set-cookie", ""))
+    assert "already exists" in unquote(upload("vipcon-device-1.2.0.tar.gz", bundle, key.sign(bundle)).headers.get("set-cookie", ""))
+    page = client.get("/releases").text
+    assert "1.2.0" in page and "not rolled out" in page
+
+    r = client.post("/devices", data={"csrf": admin, "label": "OTA", "client_id": "", "plan_id": "1"})
+    payload = json.loads(unescape(re.search(r"<pre>(.*?)</pre>", r.text, re.S).group(1)))
+    device_id = payload["device_id"]
+    agent = load_agent(device_id, payload["device_secret"])
+
+    card = client.get(f"/devices/{device_id}/card")
+    assert card.status_code == 200 and "Recovery Kit" in card.text and device_id in card.text
+    assert payload["claim_code"] not in card.text and payload["device_secret"] not in card.text  # no secrets on paper
+
+    # Not rolled out yet: nothing offered, nothing downloadable.
+    assert signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0"}).json()["release"] is None
+    assert signed_get(client, agent, "/api/v1/release/1.2.0").status_code == 404
+    rid = re.search(r'action="/releases/(\d+)"', page).group(1)
+    client.post(f"/releases/{rid}", data={"csrf": admin, "action": "rollout"})
+    client.post(f"/releases/{rid}", data={"csrf": admin, "action": "urgent"})
+    offer = signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0"}).json()["release"]
+    assert offer == {"version": "1.2.0", "sha256": hashlib.sha256(bundle).hexdigest(), "size": len(bundle),
+                     "signature": base64.b64encode(key.sign(bundle)).decode(), "urgent": True, "attempt": 1}
+    got = signed_get(client, agent, "/api/v1/release/1.2.0")
+    assert got.status_code == 200 and got.content == bundle
+    assert client.get("/api/v1/release/1.2.0").status_code in (401, 403)  # devices only
+    assert signed_get(client, agent, "/api/v1/release/9.9.9").status_code == 404
+
+    # The device reports progress; running the release ends the offer.
+    signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0", "update": {"state": "rolled_back", "version": "1.2.0",
+                                                                                 "detail": "meeting server not answering"}})
+    detail = client.get(f"/devices/{device_id}").text
+    assert "rolled back 1.2.0" in detail and "meeting server not answering" in detail
+    client.post(f"/releases/{rid}", data={"csrf": admin, "action": "retry"})
+    assert signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0"}).json()["release"]["attempt"] == 2
+    assert signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.2.0", "update": {"state": "installed", "version": "1.2.0"}}).json()["release"] is None
+
+    # A pin overrides the rollout; stopping the rollout stops offering it.
+    client.post(f"/releases/{rid}", data={"csrf": admin, "action": "stop"})
+    assert signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0"}).json()["release"] is None
+    client.post(f"/devices/{device_id}/release", data={"csrf": admin, "release_id": rid})
+    assert signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0"}).json()["release"]["version"] == "1.2.0"
+    client.post(f"/releases/{rid}", data={"csrf": admin, "action": "delete"})
+    db = SessionLocal()
+    assert db.query(Device).filter_by(device_id=device_id).one().release_pin_id is None
+    db.close()
+    assert not (tmp_path / "releases" / "vipcon-device-1.2.0.tar.gz").exists()
+    assert signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0"}).json()["release"] is None
+
+
+def test_release_public_keys_match():
+    """The control plane and the devices must trust the same release key."""
+    a = open(os.path.join(HERE, "..", "app", "release_pub.pem")).read()
+    b = open(os.path.join(HERE, "..", "..", "device", "provisioning", "release_pub.pem")).read()
+    assert a == b and "BEGIN PUBLIC KEY" in a
+
+
+def test_agent_stages_only_verified_releases(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    agent = load_agent("dev_ota", "secret")
+    key = Ed25519PrivateKey.generate()
+    (tmp_path / "pub.pem").write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    agent.RELEASE_PUB, agent.UPDATE_DIR = str(tmp_path / "pub.pem"), str(tmp_path / "update")
+    data = b"\x1f\x8b release bytes"
+    offer = {"version": "2.0.0", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+             "signature": base64.b64encode(key.sign(data)).decode(), "urgent": False, "attempt": 1}
+
+    class Resp:
+        status_code = 200
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def iter_content(self, n): yield self.body
+
+    served = {"body": data}
+    monkeypatch.setattr(agent.requests, "get", lambda url, headers, stream, timeout: Resp(served["body"]))
+    agent.update_release(offer)
+    staged = json.loads((tmp_path / "update" / "staged.json").read_text())
+    assert staged["version"] == "2.0.0" and (tmp_path / "update" / "vipcon-device-2.0.0.tar.gz").read_bytes() == data
+    assert agent.update_report()["state"] == "waiting"
+
+    # Tampered download: not staged.
+    (tmp_path / "update" / "staged.json").unlink()
+    served["body"] = data + b"!"
+    agent.update_release({**offer, "version": "2.0.1"})
+    assert not (tmp_path / "update" / "staged.json").exists() and not (tmp_path / "update" / "vipcon-device-2.0.1.tar.gz").exists()
+
+    # A rolled-back version is left alone until the console's Retry bumps the attempt.
+    (tmp_path / "update" / "result.json").write_text(json.dumps({"version": "2.0.0", "attempt": 1, "state": "rolled_back", "detail": "x"}))
+    served["body"] = data
+    agent.update_release(offer)
+    assert not (tmp_path / "update" / "staged.json").exists()
+    assert agent.update_report() == {"state": "rolled_back", "version": "2.0.0", "detail": "x"}
+    agent.update_release({**offer, "attempt": 2})
+    assert json.loads((tmp_path / "update" / "staged.json").read_text())["attempt"] == 2
+    agent.update_release(None)  # rollout stopped
+    assert not (tmp_path / "update" / "staged.json").exists()
