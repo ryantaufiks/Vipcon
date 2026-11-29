@@ -51,6 +51,18 @@ systemctl daemon-reload
 systemctl enable vipcon-netsetup.service >/dev/null
 systemctl enable --now vipcon-livekit-restart.path >/dev/null
 
+echo "== firewall and UDP buffers"
+command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables >/dev/null; }
+install -m 644 "$SRC/firewall/vipcon.nft" "$OPT/vipcon.nft"
+install -m 644 "$SRC/firewall/vipcon-firewall.service" /etc/systemd/system/vipcon-firewall.service
+install -m 755 "$SRC/firewall/vipcon-netcheck" /usr/local/sbin/vipcon-netcheck
+install -m 644 "$SRC/firewall/90-vipcon-net.conf" /etc/sysctl.d/90-vipcon-net.conf
+sysctl -q -p /etc/sysctl.d/90-vipcon-net.conf
+nft -c -f "$OPT/vipcon.nft"
+systemctl daemon-reload
+systemctl enable vipcon-firewall.service >/dev/null
+systemctl reload-or-restart vipcon-firewall.service
+
 echo "== WireGuard tunnel to the media relay (configured by the agent when internet access is on)"
 command -v wg-quick >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools >/dev/null; }
 install -d -m 700 "$ETC/wg"
@@ -82,10 +94,7 @@ else
         chmod 600 "$ETC/device_secret" "$ETC/claim_code" 2>/dev/null || true   # older installs left these 644
         LAN_IP="${LAN_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')}"
         "$OPT/templates/render-config.sh" "$(cat "$ETC/device_id")" "$(cat "$ETC/root_domain")" "$(hostname)" "$LAN_IP"
-        # Older livekit.yaml: API on every interface and the Docker bridge offered to browsers.
-        sed -i 's/^  - ""$/  - "127.0.0.1"/' "$ETC/livekit.yaml"
-        grep -q '^  interfaces:' "$ETC/livekit.yaml" ||
-            sed -i 's/^  tcp_port:/  interfaces:\n    excludes:\n      - docker0\n  tcp_port:/' "$ETC/livekit.yaml"
+        "$SRC/provisioning/migrate-livekit.sh" "$ETC/livekit.yaml"
         (cd "$OPT" && docker compose up -d --force-recreate)
     else
         echo "== device not provisioned yet; pass a device.json to provision it"

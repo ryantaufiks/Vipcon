@@ -4,10 +4,16 @@ port: 7880
 bind_addresses:
   - "127.0.0.1"
 rtc:
-  # Never offer the Docker bridge to browsers (every container uses the host network).
+  # Never offer the Docker bridge (every container uses the host network) or Tailscale (support
+  # access only) to browsers, and keep media off IPv6: on the LAN it is IPv4 only, so a router that
+  # forwards IPv6 cannot expose the media port to the internet.
   interfaces:
     excludes:
       - docker0
+      - tailscale0
+  ips:
+    excludes:
+      - "::/0"
   tcp_port: 7881
   udp_port: 7882
   use_external_ip: false

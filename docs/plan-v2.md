@@ -224,7 +224,10 @@ Sisa sebelum Fase 1 dinyatakan selesai:
 - [ ] `vipcon-selftest` memeriksa 7882 terikat ke `10.88.x.y` (menunggu Fase 0 di-rebase ke `main`).
 - [ ] Peserta di gedung tetap memakai jalur LAN langsung (cek `chrome://webrtc-internals`).
 
-### Fase 2 — Hardening jaringan device
+### Fase 2 — Hardening jaringan device (berjalan di produksi; sisa Caddy dan selftest)
+
+> **Status 29-11-2026:** firewall, pengecualian IPv6/Tailscale di LiveKit dan buffer UDP
+> di-merge ke `main` dan berjalan di Pi uji `client1`. Lihat "Hasil" di akhir bagian ini.
 
 - `sysctl` (`/etc/sysctl.d/90-vipcon-net.conf`): `net.core.rmem_max` dan `wmem_max` 5 MB,
   `rmem_default` 1 MB; peringatan LiveKit hilang.
@@ -248,6 +251,32 @@ Sisa sebelum Fase 1 dinyatakan selesai:
 **Selesai bila:** `vipcon-selftest` memeriksa buffer, firewall dan alamat yang diikat LiveKit;
 pemindaian dari LAN hanya melihat port di tabel; 7882 tidak terikat ke IPv6 global atau
 `tailscale0`.
+
+**Hasil (29-11-2026): lulus.**
+
+| Bagian | Yang dibangun |
+|---|---|
+| Firewall | `device/firewall/vipcon.nft`, tabel `inet vipcon` dengan input default **drop**; dimuat awal oleh `vipcon-firewall.service` (setelah `nftables.service`, bila diaktifkan). LAN dikenali dari nama `eth*`, `end*`, `enx*`, `wlan*`, hanya IPv4. Tambahan di luar tabel: ICMP/ICMPv6, balasan DHCP/DHCPv6, UDP 41641 (koneksi langsung Tailscale), dan DHCP+DNS di `wlan*` untuk hotspot setup Wi-Fi. |
+| LiveKit | `interfaces.excludes` + `tailscale0`, `ips.excludes: "::/0"`. Device lama dimigrasikan oleh `migrate-livekit.sh`. |
+| Buffer UDP | `rmem_max`/`wmem_max` 5 MB, `rmem_default` 1 MB |
+| Pemeriksaan | `vipcon-netcheck`: firewall, buffer, dan alamat 7882 (bukan IPv6, bukan Tailscale, terikat ke terowongan) |
+| CI | ruleset divalidasi dengan `nft -c`; tes aturan per interface dan migrasi `livekit.yaml` |
+
+| Ukuran | Hasil |
+|---|---|
+| 7882/udp terikat ke | sebelum: 5 alamat (termasuk IPv6 global dan Tailscale); sesudah: hanya LAN IPv4 dan `10.88.0.2` |
+| Scan lewat Tailscale | hanya 22 terbuka |
+| Scan lewat terowongan | hanya 7881 terbuka (7882/udp terbukti oleh media relay) |
+| Peserta di kantor (2 perangkat) | LAN langsung, `192.168.1.x` ↔ `192.168.1.23:7882` |
+| Tamu dari data seluler | relay `10.88.0.1` ↔ `10.88.0.2:7882`; ±150 MB lewat terowongan, 0 error |
+| `vipcon-netcheck` | 6/6 ok |
+
+Catatan: SSH dari LAN kini ditolak (hanya lewat Tailscale), dan console tidak terbuka lewat Tailscale.
+
+Sisa:
+- [ ] Batas laju join dan passcode di Caddy untuk jalur publik.
+- [ ] `vipcon-selftest` memanggil `vipcon-netcheck` (menunggu Fase 0 di-rebase ke `main`).
+- [ ] Uji firewall saat Pi dalam mode hotspot setup Wi-Fi di perangkat nyata.
 
 ### Fase 3 — Monitoring dan kesehatan
 
@@ -321,7 +350,7 @@ dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skena
 |---|---|
 | 0. Sekali pasang + OTA | 1–2 minggu |
 | 1. WireGuard | 1–2 minggu (**berjalan di produksi**; sisa uji jaringan sulit) |
-| 2. Hardening jaringan | 2–3 hari |
+| 2. Hardening jaringan | 2–3 hari (**berjalan di produksi**; sisa Caddy dan selftest) |
 | 3. Monitoring | 1–2 minggu |
 | 4. Uji beban | 3–5 hari |
 | 5. `vipcon-rtc` | 3–5 hari |
