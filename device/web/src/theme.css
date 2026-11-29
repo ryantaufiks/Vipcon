@@ -570,3 +570,36 @@ details.more ul { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; ma
 .totp-qr { display: flex; justify-content: center; }
 .totp-qr img { width: 200px; height: 200px; border-radius: var(--r); background: #fff; padding: 6px; }
 .steps-mini { margin: 0; padding-left: 20px; font-size: 14px; color: var(--text-2); display: grid; gap: 4px; }
+
+/* ------------------------------------------------------------------ health page */
+.health-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--border); border-radius: 0 0 var(--r-lg) var(--r-lg); overflow: hidden; }
+.metric { background: var(--surface); padding: 14px 20px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.metric-label { font-size: 12px; color: var(--text-3); }
+.metric-value { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.metric-value.warn { color: var(--warning); }
+.metric-value.bad { color: var(--danger); }
+.metric-hint { font-size: 12px; color: var(--text-2); }
+@media (max-width: 520px) { .metrics { grid-template-columns: repeat(2, 1fr); } }
+.link-list { display: flex; flex-direction: column; padding: 6px 0; }
+.link-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 20px; }
+.link-row + .link-row { border-top: 1px solid var(--border); }
+.status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 550; white-space: nowrap; }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.status-ok { color: var(--success); }
+.status-bad { color: var(--danger); }
+.status-off { color: var(--text-3); }
+.section-title { display: flex; align-items: center; gap: 8px; font-weight: 650; margin-top: 8px; }
+.table-wrap { overflow-x: auto; }
+table.data { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+table.data th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text-3); padding: 10px 20px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.data td { padding: 10px 20px; border-bottom: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.data tr:last-child td { border-bottom: 0; }
+table.data tr.row-poor td { background: var(--danger-soft); }
+.person-cell { display: flex; align-items: center; gap: 10px; }
+.q { font-weight: 600; }
+.q-excellent, .q-good { color: var(--success); }
+.q-poor { color: var(--warning); }
+.q-lost { color: var(--danger); }
+.warn-text { color: var(--warning); font-weight: 600; }
+.small { font-size: 12.5px; }

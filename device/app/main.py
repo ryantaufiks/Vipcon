@@ -18,6 +18,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 import backup
+import health
 from models import Base, LobbyRequest, LocalAudit, Meeting, OrgSettings, RecoveryCode, User
 from livekit_admin import delete_room, list_participants, list_rooms, mute_all, mute_participant, remove_participant
 from security import (
@@ -985,6 +986,106 @@ def meetings_now(request: Request, k: str = "", db=Depends(get_db)):
         })
     out.sort(key=lambda x: x["started_at"] or "")
     return {"meetings": out, "admin_url": admin_url}
+
+
+# ---------------------------------------------------------------- health and meeting quality
+
+STATS = health.Stats()
+STATS_TOKEN_MAX_AGE = 12 * 3600  # a meeting token keeps vouching for its holder's reports this long
+
+
+class StatsReport(BaseModel):
+    quality: Optional[str] = None
+    path: Optional[str] = None
+    loss_in_pct: Optional[float] = None
+    loss_out_pct: Optional[float] = None
+    rtt_ms: Optional[float] = None
+    kbps_in: Optional[float] = None
+    kbps_out: Optional[float] = None
+
+
+@app.post("/api/v1/stats")
+def report_stats(report: StatsReport, authorization: str = Header(None)):
+    """A participant's browser reports how its connection is doing (every ~10 s). The meeting token it
+    joined with proves who and which room; it may have expired (LiveKit refreshes the one in use)."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "missing token")
+    _, secret = livekit_credentials()
+    try:
+        claims = jwt.decode(authorization[7:], secret, algorithms=["HS256"],
+                            options={"verify_exp": False, "verify_nbf": False})
+    except jwt.PyJWTError:
+        raise HTTPException(401, "invalid token")
+    room, identity = (claims.get("video") or {}).get("room"), claims.get("sub")
+    if not room or not identity or time.time() - float(claims.get("nbf") or 0) > STATS_TOKEN_MAX_AGE:
+        raise HTTPException(401, "invalid token")
+    if not STATS.report(str(room), str(identity), report.model_dump()):
+        raise HTTPException(429, "too many participants")
+    return {"ok": True}
+
+
+def live_meetings(db):
+    """Meetings with people in them, each participant with their latest quality report (or None)."""
+    titles = {m.room_name: m.title for m in db.query(Meeting.room_name, Meeting.title).all()}
+    out = []
+    for r in list_rooms():
+        name = r.get("name")
+        if not name:
+            continue
+        try:
+            people = list_participants(name).get("participants") or []
+        except Exception:
+            people = []
+        if not people:
+            STATS.forget(name)
+            continue
+        stats = STATS.room(name)
+        participants = []
+        for p in people:
+            identity = p.get("identity") or ""
+            try:
+                host = bool(json.loads(p.get("metadata") or "{}").get("host"))
+            except ValueError:
+                host = False
+            entry = stats.get(identity)
+            participants.append({"identity": identity, "host": host, "stats": entry,
+                                 "poor": health.is_poor(entry)})
+        participants.sort(key=lambda x: (not x["poor"], x["identity"].lower()))
+        out.append({"room_name": name, "title": titles.get(name, ""),
+                    "started_at": _iso(_field(r, "creation_time", "creationTime")),
+                    "participants": participants})
+    return out
+
+
+def _iso(unix):
+    return datetime.fromtimestamp(unix, timezone.utc).isoformat() if unix else None
+
+
+@app.get("/api/v1/health")
+def device_health(user=Depends(current_user), db=Depends(get_db)):
+    """The Health page (Client Admin): the Pi, its internet links and the meetings in progress."""
+    require_admin(user)
+    try:
+        meetings, livekit_ok = live_meetings(db), True
+    except Exception:
+        meetings, livekit_ok = [], False
+    return {"system": health.system(), "internet": health.internet(), "livekit_ok": livekit_ok,
+            "meetings": meetings, "summary": health.summary(meetings),
+            "thresholds": {"loss_pct": health.POOR_LOSS_PCT, "rtt_ms": health.POOR_RTT_MS}}
+
+
+@app.get("/api/v1/internal/health-summary")
+def health_summary(request: Request, db=Depends(get_db)):
+    """For the agent's heartbeat: numbers only. Not through Caddy (it always adds X-Forwarded-For),
+    so only processes on the device itself can ask."""
+    if (request.client and request.client.host) not in ("127.0.0.1", "::1") or "x-forwarded-for" in request.headers:
+        raise HTTPException(404, "Not found")
+    try:
+        meetings, livekit_ok = live_meetings(db), True
+    except Exception:
+        meetings, livekit_ok = [], False
+    return {**health.summary(meetings), "livekit_ok": livekit_ok, "load_pct": health.load_pct(),
+            "throttled": health.throttled()}
 
 
 PASSCODE_FAILURES = {}  # room -> recent failure times; meeting links can be opened from the internet

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -33,6 +34,7 @@ from services import (
     turn_sha256,
     wireguard_config,
     sync_wg_peers,
+    wg_handshake_age,
     WG_KEY_RE,
 )
 from web_common import client_ip
@@ -74,9 +76,10 @@ async def signed_device(request: Request, db=Depends(get_db)):
 
 def _float(value):
     try:
-        return float(value) if value is not None else None
+        value = float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+    return value if value is None or math.isfinite(value) else None
 
 
 def _int(value):
@@ -102,6 +105,8 @@ def heartbeat(request: Request, device=Depends(signed_device), db=Depends(get_db
     if not isinstance(data, dict):
         raise HTTPException(400, "invalid json")
     # Metadata only: nothing about users, rooms or participants is accepted here.
+    hl = data.get("health") if isinstance(data.get("health"), dict) else {}
+    throttled = hl.get("throttled_now") if isinstance(hl.get("throttled_now"), list) else []
     db.add(
         Heartbeat(
             device_id=device.device_id,
@@ -114,6 +119,16 @@ def heartbeat(request: Request, device=Depends(signed_device), db=Depends(get_db
             tunnel_ok=bool(data.get("tunnel_ok")) if data.get("tunnel_ok") is not None else None,
             cert_expires_at=_dt(data.get("cert_expires_at")),
             meetings_count_24h=_int(data.get("meetings_count_24h")),
+            load_pct=_float(hl.get("load_pct")),
+            meetings_active=_int(hl.get("meetings_active")),
+            participants=_int(hl.get("participants")),
+            participants_poor=_int(hl.get("participants_poor")),
+            participants_relay=_int(hl.get("participants_relay")),
+            loss_avg_pct=_float(hl.get("loss_avg_pct")),
+            loss_max_pct=_float(hl.get("loss_max_pct")),
+            rtt_avg_ms=_int(hl.get("rtt_avg_ms")),
+            livekit_ok=hl.get("livekit_ok") if isinstance(hl.get("livekit_ok"), bool) else None,
+            throttled=",".join(re.sub(r"[^a-z -]", "", str(t))[:32] for t in throttled[:4]) or None,
         )
     )
     first_contact = device.last_seen_at is None
@@ -149,6 +164,8 @@ def heartbeat(request: Request, device=Depends(signed_device), db=Depends(get_db
         # WireGuard tunnel the relay reaches LiveKit through (public keys only). When
         # peer_public_key differs from the device's own key, it registers it (POST /wireguard).
         "wireguard": wireguard,
+        # Seconds since the server last heard from this device's tunnel (None: never, or no tunnel).
+        "wireguard_handshake_age": wg_handshake_age(device) if wireguard else None,
     }
 
 

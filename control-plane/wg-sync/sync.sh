@@ -32,6 +32,15 @@ render() {
     jq -r '.peers[] | "\n[Peer]\nPublicKey = \(.public_key)\nAllowedIPs = \(.allowed_ip)"' "$DIR/peers/peers.json"
 }
 
+# Each peer's latest handshake and traffic, for the console (keys and numbers only).
+status() {
+    wg show "$IFACE" dump | awk -v now="$(date +%s)" '
+        NR == 1 { printf "{\"at\": %s, \"peers\": {", now; next }
+        { printf "%s\"%s\": {\"handshake\": %s, \"rx\": %s, \"tx\": %s}", (n++ ? ", " : ""), $1, $5, $6, $7 }
+        END { if (NR) print "}}" }' > "$DIR/status.json.tmp" &&
+        chmod 644 "$DIR/status.json.tmp" && mv "$DIR/status.json.tmp" "$DIR/status.json"
+}
+
 last=""
 while true; do
     conf=$(render)
@@ -43,5 +52,6 @@ while true; do
             echo "wg-sync: $(wg show "$IFACE" peers | wc -l) peer(s)"
         fi
     fi
+    status || echo "wg-sync: status write failed"
     sleep 10
 done

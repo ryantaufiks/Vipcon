@@ -51,6 +51,10 @@ from services import (
     reconcile_tunnel,
     sync_cert_wanted,
     tls_bundle,
+    device_alerts,
+    wg_handshake_age,
+    wg_status,
+    wireguard_config,
 )
 from web_common import check_csrf, client_ip, current_admin, redirect, render
 
@@ -219,10 +223,26 @@ def device_rows(db, devices):
         for hb in db.query(Heartbeat).join(sub, Heartbeat.id == sub.c.mid):
             latest[hb.device_id] = hb
     rows = []
+    wg = wg_status()
     for d in devices:
         status, contract = license_status(db, d)
-        rows.append({"device": d, "online": is_online(d), "hb": latest.get(d.device_id), "license": status, "contract": contract})
+        online, hb = is_online(d), latest.get(d.device_id)
+        wg_expected = bool(d.wg_public_key and wireguard_config(db, d))
+        wg_age = wg_handshake_age(d, wg) if wg_expected else None
+        rows.append({"device": d, "online": online, "hb": hb, "license": status, "contract": contract,
+                     "wg_expected": wg_expected, "wg_age": wg_age,
+                     "alerts": device_alerts(db, d, hb, online, wg_age, wg_expected)})
     return rows
+
+
+def sparkline(values, width=220, height=40, top=None):
+    """SVG polyline points for a small chart, oldest first; None values are skipped."""
+    pts = [(i, v) for i, v in enumerate(values) if v is not None]
+    if len(pts) < 2:
+        return ""
+    hi = max(top or 0, max(v for _, v in pts)) or 1
+    n = max(len(values) - 1, 1)
+    return " ".join(f"{i * width / n:.1f},{height - 2 - v * (height - 4) / hi:.1f}" for i, v in pts)
 
 
 @router.get("/")
@@ -242,6 +262,8 @@ def dashboard(request: Request, admin=Depends(current_admin), db=Depends(get_db)
         "claimed": sum(1 for d in devices if d.claimed_at),
         "clients": db.query(Client).count(),
         "attention": sum(1 for r in rows if r["license"] != "active" and r["device"].status != "revoked"),
+        "alerts": sum(1 for r in rows if r["alerts"]),
+        "in_meetings": sum((r["hb"].participants or 0) for r in rows if r["online"] and r["hb"]),
     }
     return render(request, "dashboard.html", rows=rows, stats=stats, expiring=expiring)
 
@@ -479,7 +501,20 @@ def find_device(db, device_id):
 @router.get("/devices/{device_id}")
 def device_detail(device_id: str, request: Request, admin=Depends(current_admin), db=Depends(get_db)):
     device = find_device(db, device_id)
-    heartbeats = db.query(Heartbeat).filter_by(device_id=device.device_id).order_by(Heartbeat.id.desc()).limit(20).all()
+    recent = db.query(Heartbeat).filter_by(device_id=device.device_id).order_by(Heartbeat.id.desc()).limit(240).all()
+    heartbeats = recent[:20]
+    series = list(reversed(recent))  # about the last 2 hours, oldest first
+    charts = [
+        {"label": "Temperature", "unit": "°C", "points": sparkline([h.cpu_temp for h in series], top=85),
+         "now": series[-1].cpu_temp if series else None},
+        {"label": "Participants", "unit": "", "points": sparkline([h.participants for h in series], top=4),
+         "now": series[-1].participants if series else None},
+        {"label": "Worst packet loss", "unit": "%", "points": sparkline([h.loss_max_pct for h in series], top=10),
+         "now": series[-1].loss_max_pct if series else None},
+        {"label": "CPU load", "unit": "%", "points": sparkline([h.load_pct for h in series], top=100),
+         "now": series[-1].load_pct if series else None},
+    ]
+    (row,) = device_rows(db, [device])
     contracts = db.query(Contract).filter_by(device_id=device.id).order_by(Contract.end_date.desc()).all()
     status, contract = license_status(db, device)
     history = (
@@ -491,6 +526,8 @@ def device_detail(device_id: str, request: Request, admin=Depends(current_admin)
         device=device,
         online=is_online(device),
         heartbeats=heartbeats,
+        charts=charts,
+        row=row,
         contracts=contracts,
         license=status,
         contract=contract,

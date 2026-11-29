@@ -944,3 +944,76 @@ def test_agent_media_uses_lan_node_ip_with_wireguard(tmp_path, monkeypatch):
     agent.media["wg_restart_at"] = 0
     agent.update_media({"turn_sha256": "x"})  # on the tunnel and unchanged: nothing to do
     assert not restart.exists()
+
+
+def test_fleet_health_from_heartbeats(client, admin, monkeypatch, tmp_path):
+    import services
+    from models import Device, Heartbeat
+    r = client.post("/devices", data={"csrf": admin, "label": "Health room", "client_id": "", "plan_id": "1"})
+    payload = json.loads(unescape(re.search(r"<pre>(.*?)</pre>", r.text, re.S).group(1)))
+    device_id = payload["device_id"]
+    agent = load_agent(device_id, payload["device_secret"])
+
+    # Numbers only are stored; anything else in "health" (names, rooms) is ignored.
+    r = signed(client, agent, "/api/v1/heartbeat", {
+        "cpu_temp": 81.2, "disk_pct": 40, "tunnel_ok": None,
+        "health": {"meetings_active": 1, "participants": 4, "participants_poor": 2, "participants_relay": 1,
+                   "loss_avg_pct": 3.5, "loss_max_pct": 12.0, "rtt_avg_ms": 140, "livekit_ok": True, "load_pct": 55.5,
+                   "throttled_now": ["under-voltage", "<script>"], "room": "secret-room", "names": ["Ana"]}})
+    assert r.status_code == 200 and r.json()["wireguard_handshake_age"] is None
+    db = SessionLocal()
+    hb = db.query(Heartbeat).filter_by(device_id=device_id).order_by(Heartbeat.id.desc()).first()
+    assert (hb.participants, hb.participants_poor, hb.loss_max_pct, hb.rtt_avg_ms, hb.livekit_ok) == (4, 2, 12.0, 140, True)
+    assert hb.throttled == "under-voltage,script"
+    device = db.query(Device).filter_by(device_id=device_id).one()
+    alerts = [a["text"] for a in services.device_alerts(db, device, hb, True)]
+    assert alerts[0] == "Hot: 81°C" and "Throttled: under-voltage, script" in alerts and "2 participant(s) with a poor connection" in alerts
+    assert services.device_alerts(db, device, hb, False) == [{"level": "bad", "text": "Offline"}]
+
+    # WireGuard handshake age comes from wg-sync's status file, by the device's public key.
+    monkeypatch.setattr("config.WG_DIR", str(tmp_path))
+    device.wg_public_key = "A" * 43 + "="
+    t = int(time.time())
+    (tmp_path / "status.json").write_text(json.dumps({"at": t, "peers": {device.wg_public_key: {"handshake": t - 30, "rx": 1, "tx": 2}}}))
+    assert 29 <= services.wg_handshake_age(device) <= 31
+    (tmp_path / "status.json").write_text(json.dumps({"at": t - 600, "peers": {device.wg_public_key: {"handshake": t - 30}}}))
+    assert services.wg_handshake_age(device) is None  # wg-sync stopped writing: unknown, not "fine"
+    assert any("WireGuard" in a["text"] for a in services.device_alerts(db, device, hb, True, None, wg_expected=True))
+    db.rollback()
+    db.close()
+
+    # The console shows it: dashboard list, device page with its charts. Nothing about who was there.
+    signed(client, agent, "/api/v1/heartbeat", {"cpu_temp": 60, "health": {"participants": 3, "participants_poor": 1,
+                                                                             "loss_max_pct": 1.0}})
+    page = client.get("/").text
+    assert "Needs attention" in page and "1 participant(s) with a poor connection" in page and "people in meetings" in page
+    signed(client, agent, "/api/v1/heartbeat", {"cpu_temp": 60, "health": {"participants": 3, "loss_max_pct": 1.0}})
+    assert "1 participant(s) with a poor connection" not in client.get("/").text  # recovered
+    detail = client.get(f"/devices/{device_id}").text
+    assert "Health" in detail and "<polyline" in detail and "Ana" not in detail and "secret-room" not in detail
+
+
+def test_agent_health_summary_and_status_file(tmp_path, monkeypatch):
+    agent = load_agent("dev_hs", "secret")
+    agent.STATUS_FILE = str(tmp_path / "status.json")
+
+    class Resp:
+        def json(self):
+            return {"meetings_active": 1, "participants": 2, "loss_max_pct": 4.5, "livekit_ok": True,
+                    "throttled": {"now": ["under-voltage"], "since_boot": []}, "names": ["Ana"], "rooms": ["x"]}
+
+    monkeypatch.setattr(agent.requests, "get", lambda url, timeout: Resp())
+    s = agent.meeting_summary()
+    assert s == {"meetings_active": 1, "participants": 2, "loss_max_pct": 4.5, "livekit_ok": True,
+                 "throttled_now": ["under-voltage"], "throttled_since_boot": []}
+    monkeypatch.setattr(agent.requests, "get", lambda url, timeout: (_ for _ in ()).throw(agent.requests.ConnectionError()))
+    assert agent.meeting_summary() == {}
+
+    agent.media["wg"] = "10.88.0.9"
+    agent.write_status({"wireguard_handshake_age": 12})
+    st = json.loads((tmp_path / "status.json").read_text())
+    assert st["wireguard"]["address"] == "10.88.0.9" and st["wireguard"]["handshake_age"] == 12
+    assert st["tunnel"] == {"enabled": False, "ok": None, "public_fqdn": None} and st["relay"] == {"enabled": False}
+    agent.write_status()  # no answer from the control plane: the last known age stays, with its time
+    st2 = json.loads((tmp_path / "status.json").read_text())
+    assert st2["wireguard"]["handshake_age"] == 12 and st2["wireguard"]["reported_at"] == st["wireguard"]["reported_at"]

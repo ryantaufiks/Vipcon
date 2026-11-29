@@ -9,6 +9,7 @@ import {
   getToken, meetingByRoom, listLobby, admitLobby, rejectLobby, kickParticipant, muteParticipant, muteAll, lockMeeting, endMeeting,
 } from './api.js'
 import { elapsed, friendly } from './format.js'
+import { startStatsReporter } from './stats.js'
 
 function useNow(interval = 1000) {
   const [now, setNow] = useState(Date.now())
@@ -88,6 +89,7 @@ export default function Room({ session, onLeave }) {
     roomRef.current = room
     leavingRef.current = false
     let closed = false // this connection was closed by us (unmount, leave): its events are stale
+    let stopStats = null
 
     const onData = (payload) => {
       try {
@@ -145,6 +147,7 @@ export default function Room({ session, onLeave }) {
       .then(async () => {
         setConnected(true)
         refresh()
+        if (!closed) stopStats = startStatsReporter(room, session.token)
         const lp = room.localParticipant
         if (session.micOn !== false) {
           try { await lp.setMicrophoneEnabled(true, session.audioId ? { deviceId: session.audioId } : undefined) } catch { /* no mic */ }
@@ -158,6 +161,7 @@ export default function Room({ session, onLeave }) {
 
     return () => {
       closed = true
+      stopStats?.()
       room.disconnect()
       worker?.terminate()
       if (roomRef.current === room) roomRef.current = null

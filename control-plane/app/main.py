@@ -77,6 +77,13 @@ def migrate():
                               ("public_dns", "VARCHAR(255)"), ("wg_public_key", "VARCHAR(64)")):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE devices ADD COLUMN {name} {sqltype}"))
+        hb_cols = {c["name"] for c in inspect(engine).get_columns("heartbeats")}
+        for name, sqltype in (("load_pct", "FLOAT"), ("meetings_active", "INTEGER"), ("participants", "INTEGER"),
+                              ("participants_poor", "INTEGER"), ("participants_relay", "INTEGER"),
+                              ("loss_avg_pct", "FLOAT"), ("loss_max_pct", "FLOAT"), ("rtt_avg_ms", "INTEGER"),
+                              ("livekit_ok", "BOOLEAN"), ("throttled", "VARCHAR(128)")):
+            if name not in hb_cols:
+                conn.execute(text(f"ALTER TABLE heartbeats ADD COLUMN {name} {sqltype}"))
 
 
 @asynccontextmanager

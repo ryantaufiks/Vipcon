@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import device_table with context %}
+{% from "_macros.html" import device_table, alert_list with context %}
 {% block content %}
 <div class="head"><h1>Overview</h1><a class="button primary" href="/devices/new">+ New device</a></div>
 <div class="stats">
@@ -8,7 +8,21 @@
   <div class="stat"><b>{{ stats.claimed }}</b><span>claimed</span></div>
   <div class="stat"><b>{{ stats.clients }}</b><span>clients</span></div>
   <div class="stat {{ 'warn' if stats.attention }}"><b>{{ stats.attention }}</b><span>inactive licences</span></div>
+  <div class="stat {{ 'bad' if stats.alerts }}"><b>{{ stats.alerts }}</b><span>devices need attention</span></div>
+  <div class="stat"><b>{{ stats.in_meetings }}</b><span>people in meetings</span></div>
 </div>
+{% set troubled = rows|selectattr('alerts')|list %}
+{% if troubled %}
+<div class="card badbox">
+  <h2>Needs attention</h2>
+  <table><tbody>
+  {% for r in troubled %}<tr>
+    <td class="nowrap"><a href="/devices/{{ r.device.device_id }}" class="mono">{{ r.device.device_id }}</a>{% if r.device.client %} <span class="muted">· {{ r.device.client.name }}</span>{% endif %}</td>
+    <td>{{ alert_list(r.alerts) }}</td>
+  </tr>{% endfor %}
+  </tbody></table>
+</div>
+{% endif %}
 {% if expiring %}
 <div class="card warnbox">
   <h2>Contracts ending within 30 days</h2>
@@ -17,5 +31,5 @@
 {% endif %}
 <h2>Devices</h2>
 {{ device_table(rows) }}
-<p class="muted small">Superadmins only see device metadata. User names, rooms, participants, chat and media are never sent here.</p>
+<p class="muted small">Superadmins only see device metadata. User names, rooms, participants, chat and media are never sent here: meeting health arrives as counts and averages only.</p>
 {% endblock %}
