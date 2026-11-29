@@ -1,0 +1,56 @@
+#!/usr/sbin/nft -f
+# VIPCON device firewall: what may reach the Pi, by interface (names, not addresses, so it stays
+# right when the LAN IP changes). Only this table is touched: Docker's and Tailscale's own rules
+# are left alone, and outgoing traffic is not filtered.
+#
+#   port                       LAN (IPv4)   wg-vipcon   tailscale0   anything else / IPv6
+#   80, 443/tcp, 443/udp       allow        -           -            -
+#   7882/udp, 7881/tcp         allow        allow       -            -
+#   22/tcp                     -            -           allow        -
+#
+# Loaded by vipcon-firewall.service; reloading replaces the table in one step.
+
+table inet vipcon
+delete table inet vipcon
+
+table inet vipcon {
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iif "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+
+		meta l4proto { icmp, ipv6-icmp } accept
+		udp dport 41641 accept comment "Tailscale direct connections"
+		udp sport 67 udp dport 68 accept comment "DHCP replies"
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "DHCPv6 replies"
+
+		iifname "eth*" meta nfproto ipv4 jump lan
+		iifname "end*" meta nfproto ipv4 jump lan
+		iifname "enx*" meta nfproto ipv4 jump lan
+		iifname "wlan*" meta nfproto ipv4 jump lan
+		iifname "wg-vipcon" jump relay
+		iifname "tailscale0" jump support
+	}
+
+	# The office network: web pages and meeting media.
+	chain lan {
+		tcp dport { 80, 443, 7881 } accept
+		udp dport { 443, 7882 } accept
+		# Wi-Fi setup hotspot (NetworkManager shared mode): DHCP and DNS for the phone joining it.
+		iifname "wlan*" udp dport 67 accept
+		iifname "wlan*" ip daddr 10.42.0.1 meta l4proto { tcp, udp } th dport 53 accept
+	}
+
+	# The tunnel to the media relay: meeting media only.
+	chain relay {
+		udp dport 7882 accept
+		tcp dport 7881 accept
+	}
+
+	# Tailscale: remote support (SSH) only.
+	chain support {
+		tcp dport 22 accept
+	}
+}

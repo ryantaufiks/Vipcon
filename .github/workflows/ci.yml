@@ -59,7 +59,13 @@ jobs:
       - name: Python compiles
         run: python -m py_compile device/agent/main.py device/app/*.py device/kiosk/kiosk.py
       - name: Shell scripts parse
-        run: for f in device/kiosk/*.sh device/provisioning/*.sh; do bash -n "$f"; done
+        run: for f in device/kiosk/*.sh device/provisioning/*.sh device/firewall/vipcon-netcheck; do bash -n "$f"; done
+      - name: Firewall and LiveKit network settings
+        run: |
+          pip install pytest
+          sudo apt-get install -y -qq nftables >/dev/null
+          sudo nft -c -f device/firewall/vipcon.nft
+          pytest -q device/firewall
       - name: Network setup tests
         run: |
           pip install pytest
