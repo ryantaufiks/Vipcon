@@ -166,6 +166,23 @@ tengah hari, dan jaringan yang hanya membuka 443.
 **Selesai bila:** tamu luar mendapat media **dua arah** di ketiga kondisi itu tanpa restart
 LiveKit, dan peserta di gedung tetap memakai jalur LAN langsung (bukan relay).
 
+**Hasil prototipe (29-11-2026): lulus.** WireGuard manual server (`10.88.0.1`) ↔ Pi uji
+(`10.88.0.2`, LiveKit 1.13.11 dengan `advertise_internal_ip: true`), coturn kedua dengan
+`relay-ip=10.88.0.1` dan coturn lama dihentikan selama uji (jalur WireGuard satu-satunya).
+Host di laptop pada Wi-Fi kantor, tamu di HP dengan data seluler.
+
+| Ukuran | Hasil |
+|---|---|
+| Terowongan | handshake OK, ping server → Pi ±35 ms |
+| Pi → server (media host ke tamu) | 10,2 MB |
+| Server → Pi (media tamu ke host) | 4,0 MB |
+| Error / drop di `wg-vipcon` | 0 |
+| Kandidat LAN dan Tailscale Pi | ditolak coturn (sesuai `allowed-peer-ip`) |
+| Audio dan video | lancar dua arah (dinilai pengguna) |
+
+Belum diuji di prototipe: Pi di belakang CGNAT, IP kantor berubah di tengah rapat, jaringan yang
+hanya membuka 443 (TURN-TLS lewat terowongan), dan device lama + baru pada satu coturn.
+
 ### Fase 2 — Hardening jaringan device
 
 - `sysctl` (`/etc/sysctl.d/90-vipcon-net.conf`): `net.core.rmem_max` dan `wmem_max` 5 MB,
