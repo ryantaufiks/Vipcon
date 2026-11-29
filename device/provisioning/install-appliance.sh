@@ -24,9 +24,15 @@ echo "== trim services"
 echo "== OS hardening (bounded logs, watchdog, weekly clean-up)"
 "$SRC/provisioning/harden-os.sh" >/dev/null
 
-echo "== tools: vipcon-selftest, vipcon-handover"
+echo "== tools: vipcon-selftest, vipcon-handover, vipcon-update"
 install -m 755 "$SRC/tools/vipcon-selftest" /usr/local/sbin/vipcon-selftest
 install -m 755 "$SRC/tools/vipcon-handover" /usr/local/sbin/vipcon-handover
+install -m 755 "$SRC/tools/vipcon-update" /usr/local/sbin/vipcon-update
+# Over-the-air updates: the release key's public half (the private key never leaves the build
+# machine), the folder the agent stages releases in, and the timer that installs them.
+install -d -m 755 "$ETC" "$ETC/update" /var/lib/vipcon/releases
+install -m 644 "$SRC/provisioning/release_pub.pem" "$ETC/release_pub.pem"
+install -m 644 "$SRC/update/vipcon-update.service" "$SRC/update/vipcon-update.timer" /etc/systemd/system/
 
 echo "== code and templates -> $OPT"
 install -d -m 755 "$OPT" "$OPT/templates" "$OPT/web" "$ETC"
@@ -59,6 +65,7 @@ install -m 755 "$SRC/provisioning/apply-lan-ip.sh" "$OPT/apply-lan-ip.sh"
 systemctl daemon-reload
 systemctl enable vipcon-netsetup.service >/dev/null
 systemctl enable --now vipcon-livekit-restart.path >/dev/null
+systemctl enable --now vipcon-update.timer >/dev/null
 
 echo "== firewall and UDP buffers"
 command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables >/dev/null; }
@@ -110,6 +117,16 @@ else
     fi
 fi
 (cd "$OPT" && docker compose ps --format '{{.Name}}\t{{.Status}}') || true
+
+# Keep this bundle: it is what an update rolls back to if the next release is unhealthy.
+if [ -s "$SRC/VERSION" ]; then
+    V=$(cat "$SRC/VERSION")
+    case "$SRC" in
+        /var/lib/vipcon/releases/*) ;;  # installed by vipcon-update: already kept there
+        *) rm -rf "/var/lib/vipcon/releases/$V"; cp -a "$SRC" "/var/lib/vipcon/releases/$V"; SRC_KEPT="/var/lib/vipcon/releases/$V" ;;
+    esac
+    ln -sfn "${SRC_KEPT:-$SRC}" /var/lib/vipcon/current
+fi
 
 echo "== LCD kiosk"
 "$SRC/kiosk/install.sh" | tail -n 3

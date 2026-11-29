@@ -73,6 +73,13 @@ class Device(Base):
     tunnel_token_encrypted = Column(String, nullable=True)
     public_dns = Column(String(255), nullable=True)
     wg_public_key = Column(String(64), nullable=True)  # the device's WireGuard key (made on the device)
+    # Over-the-air updates: a release pinned for this device (else the one rolled out to all), and
+    # what the device last reported about installing it.
+    release_pin_id = Column(Integer, ForeignKey("releases.id", ondelete="SET NULL"), nullable=True)
+    update_state = Column(String(24), nullable=True)   # staged | installing | installed | rolled_back | failed
+    update_version = Column(String(64), nullable=True)
+    update_detail = Column(String(300), nullable=True)
+    update_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=now)
 
     client = relationship("Client")
@@ -178,4 +185,20 @@ class SuperAdmin(Base):
     locked_until = Column(DateTime(timezone=True), nullable=True)
     last_totp_step = Column(Integer, default=0)
     last_login = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=now)
+
+
+class Release(Base):
+    """A signed device bundle (scripts/make-release.sh), verified against the release key on upload."""
+    __tablename__ = "releases"
+    id = Column(Integer, primary_key=True)
+    version = Column(String(64), unique=True, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    size = Column(Integer, nullable=False)
+    signature = Column(String(128), nullable=False)  # base64 of the 64-byte Ed25519 signature
+    notes = Column(Text)
+    rollout_all = Column(Boolean, default=False)      # offered to every device without a pin
+    urgent = Column(Boolean, default=False)           # install as soon as no meeting runs (not only at night)
+    attempt = Column(Integer, default=1)              # "Retry" bumps it: devices try a failed version again
+    uploaded_by = Column(String)
     created_at = Column(DateTime(timezone=True), default=now)

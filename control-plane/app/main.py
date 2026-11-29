@@ -74,7 +74,10 @@ def migrate():
         if "internet_enabled" not in cols:
             conn.execute(text("ALTER TABLE devices ADD COLUMN internet_enabled BOOLEAN DEFAULT FALSE"))
         for name, sqltype in (("tunnel_id", "VARCHAR(64)"), ("tunnel_token_encrypted", "TEXT"),
-                              ("public_dns", "VARCHAR(255)"), ("wg_public_key", "VARCHAR(64)")):
+                              ("public_dns", "VARCHAR(255)"), ("wg_public_key", "VARCHAR(64)"),
+                              ("release_pin_id", "INTEGER"), ("update_state", "VARCHAR(24)"),
+                              ("update_version", "VARCHAR(64)"), ("update_detail", "VARCHAR(300)"),
+                              ("update_at", "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME")):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE devices ADD COLUMN {name} {sqltype}"))
         hb_cols = {c["name"] for c in inspect(engine).get_columns("heartbeats")}

@@ -81,6 +81,12 @@ PROC_NET_UDP = os.environ.get("PROC_NET_UDP", "/proc/net/udp")
 # Health page reads (the agent sees the links: control plane, Cloudflare tunnel, relay, WireGuard).
 APP_SUMMARY_URL = os.environ.get("APP_SUMMARY_URL", "http://127.0.0.1:8000/api/v1/internal/health-summary")
 STATUS_FILE = os.environ.get("STATUS_FILE", f"{ETC}/status.json")
+# Over-the-air updates. The agent downloads and verifies a release here; the host's vipcon-update
+# installs it (as root, when no meeting runs) and writes result.json, which the agent reports.
+UPDATE_DIR = os.environ.get("UPDATE_DIR", f"{ETC}/update")
+RELEASE_PUB = os.environ.get("RELEASE_PUB", f"{ETC}/release_pub.pem")
+RELEASE_MAX_BYTES = 200 * 1024 * 1024
+RELEASE_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,62}$")
 SUMMARY_KEYS = ("meetings_active", "participants", "participants_reporting", "participants_poor",
                 "participants_relay", "loss_avg_pct", "loss_max_pct", "rtt_avg_ms", "livekit_ok", "load_pct")
 
@@ -150,6 +156,109 @@ def cert_expires_at():
         return None
 
 
+def read_json(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def verify_release(path, signature_b64, sha256):
+    """True when the file is exactly the release the control plane described, signed with the release
+    key this device was installed with. The host checks the signature again before installing."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        data = f.read(RELEASE_MAX_BYTES + 1)
+    if len(data) > RELEASE_MAX_BYTES:
+        return False
+    h.update(data)
+    if not hmac.compare_digest(h.hexdigest(), sha256 or ""):
+        return False
+    try:
+        with open(RELEASE_PUB, "rb") as f:
+            key = load_pem_public_key(f.read())
+        key.verify(base64.b64decode(signature_b64), data)
+    except (OSError, ValueError, InvalidSignature):
+        return False
+    return True
+
+
+def update_release(offer):
+    """Fetch the release the control plane offers, verify it and stage it for vipcon-update. A version
+    that failed (and was rolled back) is not fetched again until the console's Retry bumps attempt."""
+    staged_file = os.path.join(UPDATE_DIR, "staged.json")
+    try:
+        staged = read_json(staged_file)
+        if not offer:
+            # Rollout stopped (or already running it): drop anything waiting to be installed.
+            if staged:
+                for f in (staged_file, os.path.join(UPDATE_DIR, staged.get("file") or "-")):
+                    if os.path.exists(f):
+                        os.remove(f)
+                print("update: nothing to install, staged release dropped", flush=True)
+            return
+        version, attempt = str(offer.get("version") or ""), int(offer.get("attempt") or 1)
+        if not RELEASE_VERSION_RE.match(version):
+            return
+        result = read_json(os.path.join(UPDATE_DIR, "result.json"))
+        if (result.get("version"), result.get("attempt")) == (version, attempt) and result.get("state") in ("rolled_back", "failed"):
+            return  # wait for Retry in the console
+        name = f"vipcon-device-{version}.tar.gz"
+        path = os.path.join(UPDATE_DIR, name)
+        if (staged.get("version"), staged.get("attempt"), staged.get("sha256")) == (version, attempt, offer.get("sha256")) \
+                and os.path.exists(path):
+            if bool(staged.get("urgent")) != bool(offer.get("urgent")):
+                staged["urgent"] = bool(offer.get("urgent"))
+                write_atomic(staged_file, json.dumps(staged).encode())
+            return
+        os.makedirs(UPDATE_DIR, exist_ok=True)
+        rel = f"/api/v1/release/{version}"
+        with requests.get(CONTROL_PLANE_URL + rel, headers=sign("GET", rel, b""), stream=True, timeout=60) as r:
+            if r.status_code != 200:
+                print("update: download", r.status_code, flush=True)
+                return
+            size = 0
+            with open(path + ".part", "wb") as f:
+                for chunk in r.iter_content(256 * 1024):
+                    size += len(chunk)
+                    if size > RELEASE_MAX_BYTES:
+                        raise ValueError("release too large")
+                    f.write(chunk)
+        if not verify_release(path + ".part", offer.get("signature"), offer.get("sha256")):
+            os.remove(path + ".part")
+            print(f"update: {version} failed verification, ignored", flush=True)
+            return
+        os.replace(path + ".part", path)
+        os.chmod(path, 0o644)
+        for old in os.listdir(UPDATE_DIR):  # one release waiting at a time
+            if old.startswith("vipcon-device-") and old != name:
+                os.remove(os.path.join(UPDATE_DIR, old))
+        write_atomic(staged_file, json.dumps({
+            "version": version, "attempt": attempt, "file": name, "sha256": offer.get("sha256"),
+            "signature": offer.get("signature"), "urgent": bool(offer.get("urgent")), "at": int(time.time()),
+        }).encode())
+        print(f"update: {version} downloaded and verified, waiting for vipcon-update", flush=True)
+    except (OSError, ValueError, requests.RequestException) as e:
+        print("update error", e, flush=True)
+
+
+def update_report():
+    """What to tell the control plane about updates: the host's last result, or that one is waiting."""
+    staged = read_json(os.path.join(UPDATE_DIR, "staged.json"))
+    result = read_json(os.path.join(UPDATE_DIR, "result.json"))
+    if result and (not staged or (result.get("version"), result.get("attempt")) == (staged.get("version"), staged.get("attempt"))):
+        return {k: result.get(k) for k in ("state", "version", "detail")}
+    if staged:
+        return {"state": "waiting", "version": staged.get("version"),
+                "detail": "installs when no meeting runs" + ("" if staged.get("urgent") else ", 01:00-05:00")}
+    return None
+
+
 def meeting_summary():
     """Numbers only (the app never puts names or rooms in it); keys are filtered again here."""
     try:
@@ -203,6 +312,7 @@ def heartbeat():
         "cert_expires_at": cert_expires_at(),
         "meetings_count_24h": None,
         "health": meeting_summary(),
+        "update": update_report(),
     }
     try:
         r = post("/api/v1/heartbeat", payload)
@@ -221,6 +331,7 @@ def heartbeat():
         update_tunnel(r.json())
         update_wireguard(r.json())
         update_media(r.json())
+        update_release(r.json().get("release"))
         write_status(r.json())
         return
     write_status()

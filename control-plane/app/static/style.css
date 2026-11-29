@@ -405,3 +405,4 @@ input[type=file]::file-selector-button {
 }
 input[type=file]::file-selector-button:hover { background: var(--surface-3); }
 .stat b { font-size: 26px; }
+.steps-list { margin: 0 0 12px; padding-left: 20px; color: var(--text-2); display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; }

@@ -1,0 +1,10 @@
+[Unit]
+Description=VIPCON over-the-air update (installs a downloaded, signed release when allowed)
+After=docker.service appliance.service
+ConditionPathExists=/etc/appliance/update/staged.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vipcon-update --auto
+TimeoutStartSec=50min
+Nice=5

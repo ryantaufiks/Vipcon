@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a VIPCON release to install every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

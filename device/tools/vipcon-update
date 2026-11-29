@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Install a signed VIPCON release on this device, check it, and roll back if it is not healthy.
+
+    sudo vipcon-update --auto                 (the vipcon-update timer, every 10 minutes) install the
+                                              release the agent downloaded, when it is allowed to
+    sudo vipcon-update --from FILE.tar.gz     offline: install FILE (with FILE.sig next to it), e.g.
+                                              from a USB stick; waits for no meeting unless --now
+    sudo vipcon-update --status               what is installed, waiting and last happened
+
+A release is the device bundle from scripts/make-release.sh, signed with the release key (Ed25519);
+the device trusts only the public key it was installed with (/etc/appliance/release_pub.pem).
+Auto installs only when no meeting is running and, unless the release is urgent, between 01:00
+and 05:00 device time. After installing, the services, the meeting server and the next heartbeat
+must be healthy within 5 minutes; otherwise the previous release is installed again.
+The result goes to /etc/appliance/update/result.json, which the agent reports to the console.
+Standard library only (plus openssl), so it works even when the containers do not.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+
+ETC = os.environ.get("VIPCON_ETC", "/etc/appliance")
+UPDATE_DIR = os.environ.get("VIPCON_UPDATE_DIR", f"{ETC}/update")
+RELEASES = os.environ.get("VIPCON_RELEASES", "/var/lib/vipcon/releases")
+CURRENT = os.environ.get("VIPCON_CURRENT", "/var/lib/vipcon/current")
+PUB = os.environ.get("VIPCON_RELEASE_PUB", f"{ETC}/release_pub.pem")
+LOG = os.environ.get("VIPCON_UPDATE_LOG", "/var/log/vipcon-update.log")
+LOCK = os.environ.get("VIPCON_UPDATE_LOCK", "/run/vipcon-update.lock")
+SUMMARY_URL = os.environ.get("VIPCON_SUMMARY_URL", "http://127.0.0.1:8000/api/v1/internal/health-summary")
+COMPOSE = os.environ.get("VIPCON_COMPOSE", "/opt/appliance/docker-compose.yml")
+KIOSK_STATE = os.environ.get("VIPCON_KIOSK_STATE", f"{ETC}/kiosk/state.json")
+INSTALLER = "provisioning/install-appliance.sh"
+WINDOW = (1, 5)          # local hours [start, end) for releases that are not urgent
+HEALTH_TIMEOUT = int(os.environ.get("VIPCON_HEALTH_TIMEOUT", "300"))
+INSTALL_TIMEOUT = 45 * 60
+SERVICES = ("livekit", "app", "caddy", "agent")
+
+
+def log(msg):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+    print(line, flush=True)
+    try:
+        with open(LOG, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f)
+    os.chmod(path + ".tmp", 0o644)
+    os.replace(path + ".tmp", path)
+
+
+def result(version, attempt, state, detail=""):
+    write_json(os.path.join(UPDATE_DIR, "result.json"),
+               {"version": version, "attempt": attempt, "state": state, "detail": detail[:300], "at": int(time.time())})
+
+
+def running_version():
+    try:
+        with open(f"{ETC}/version") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+# ---------------------------------------------------------------- checks before installing
+
+def verify_signature(path, sig_path):
+    """Ed25519 over the whole file, with the release key this device was installed with."""
+    p = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", PUB, "-rawin",
+                        "-in", path, "-sigfile", sig_path], capture_output=True, text=True)
+    return p.returncode == 0
+
+
+def meeting_running():
+    """True while anyone is in a meeting. When the app cannot answer, no meeting can be running."""
+    try:
+        with urllib.request.urlopen(SUMMARY_URL, timeout=5) as r:
+            return int(json.load(r).get("meetings_active") or 0) > 0
+    except Exception:  # noqa: BLE001 - the app is down: nothing to disturb
+        return False
+
+
+def in_window(now=None):
+    hour = time.localtime(now).tm_hour
+    return WINDOW[0] <= hour < WINDOW[1]
+
+
+def extract(tarball, version):
+    """Unpack the bundle to RELEASES/<version>; its VERSION file must say the same version."""
+    final = os.path.join(RELEASES, version)
+    tmp = final + ".new"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    with tarfile.open(tarball, "r:gz") as t:
+        t.extractall(tmp, filter="data")  # no absolute paths, no links out of the folder
+    root = os.path.join(tmp, "vipcon-device")
+    with open(os.path.join(root, "VERSION")) as f:
+        inside = f.read().strip()
+    if inside != version:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise ValueError(f"the bundle says it is {inside}, not {version}")
+    if os.path.exists(final):
+        shutil.rmtree(final)
+    os.replace(root, final)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return final
+
+
+# ---------------------------------------------------------------- install, check, roll back
+
+def install(bundle_dir):
+    log(f"installing from {bundle_dir}")
+    with open(LOG, "a") as out:
+        p = subprocess.run([os.path.join(bundle_dir, INSTALLER)], stdout=out, stderr=subprocess.STDOUT,
+                           timeout=INSTALL_TIMEOUT)
+    return p.returncode == 0
+
+
+def compose_running():
+    p = subprocess.run(["docker", "compose", "-f", COMPOSE, "ps", "--format", "json"], capture_output=True, text=True)
+    running = set()
+    for line in p.stdout.splitlines():
+        try:
+            items = json.loads(line)
+        except ValueError:
+            continue
+        for c in items if isinstance(items, list) else [items]:
+            if c.get("State") == "running":
+                running.add(c.get("Service"))
+    return running
+
+
+def health_problem(version, since):
+    """None when the new release is healthy, else what is wrong (checked again until the timeout)."""
+    if running_version() != version:
+        return f"version file says {running_version() or 'nothing'}"
+    missing = [s for s in SERVICES if s not in compose_running()]
+    if missing:
+        return "not running: " + ", ".join(missing)
+    try:
+        with urllib.request.urlopen(SUMMARY_URL, timeout=5) as r:
+            if json.load(r).get("livekit_ok") is not True:
+                return "meeting server not answering"
+    except Exception as e:  # noqa: BLE001
+        return f"device app not answering ({e.__class__.__name__})"
+    if float(read_json(KIOSK_STATE).get("updated_at") or 0) < since:
+        return "no heartbeat answer from the control plane yet"
+    return None
+
+
+def wait_healthy(version, since, timeout=None):
+    deadline = time.time() + (HEALTH_TIMEOUT if timeout is None else timeout)
+    problem = "not checked"
+    while time.time() < deadline:
+        problem = health_problem(version, since)
+        if not problem:
+            return None
+        time.sleep(10)
+    return problem
+
+
+def prune(keep):
+    if not os.path.isdir(RELEASES):
+        return
+    for name in os.listdir(RELEASES):
+        path = os.path.join(RELEASES, name)
+        if os.path.realpath(path) not in {os.path.realpath(k) for k in keep if k}:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def apply(tarball, sig_path, version, attempt, health_timeout=None):
+    """Verify, install, check, and roll back on failure. Returns the final state."""
+    if not verify_signature(tarball, sig_path):
+        result(version, attempt, "failed", "signature does not match the release key")
+        log(f"{version}: signature check failed, not installed")
+        return "failed"
+    previous = os.path.realpath(CURRENT) if os.path.exists(CURRENT) else None
+    try:
+        bundle = extract(tarball, version)
+    except (OSError, ValueError, tarfile.TarError) as e:
+        result(version, attempt, "failed", f"bad bundle: {e}")
+        log(f"{version}: bad bundle: {e}")
+        return "failed"
+    result(version, attempt, "installing", f"from {running_version() or 'unknown'}")
+    since = time.time()
+    problem = None if install(bundle) else "the installer failed (see /var/log/vipcon-update.log)"
+    if not problem:
+        problem = wait_healthy(version, since, health_timeout)
+    if not problem:
+        result(version, attempt, "installed", "healthy after the update")
+        log(f"{version}: installed and healthy")
+        prune([bundle, previous])
+        return "installed"
+    log(f"{version}: unhealthy ({problem}); rolling back")
+    if previous and os.path.isdir(previous) and previous != os.path.realpath(bundle):
+        ok = install(previous)
+        back = os.path.basename(previous)
+        result(version, attempt, "rolled_back", f"{problem}; back on {back}" + ("" if ok else " (reinstall reported errors)"))
+        log(f"{version}: rolled back to {back}")
+        prune([previous])
+        return "rolled_back"
+    result(version, attempt, "failed", f"{problem}; no previous release to go back to")
+    return "failed"
+
+
+# ---------------------------------------------------------------- entry points
+
+def auto(now=None):
+    staged = read_json(os.path.join(UPDATE_DIR, "staged.json"))
+    if not staged:
+        return "nothing"
+    version, attempt = staged.get("version"), staged.get("attempt") or 1
+    tarball = os.path.join(UPDATE_DIR, staged.get("file") or "")
+    if version == running_version():
+        os.remove(os.path.join(UPDATE_DIR, "staged.json"))
+        return "current"
+    if not staged.get("urgent") and not in_window(now):
+        return "outside window"
+    if meeting_running():
+        return "meeting running"
+    sig = tarball + ".sig"
+    with open(sig, "wb") as f:  # the agent got the signature from the control plane (base64)
+        import base64
+        f.write(base64.b64decode(staged.get("signature") or ""))
+    try:
+        state = apply(tarball, sig, version, attempt)
+    finally:
+        for f in (sig, tarball, os.path.join(UPDATE_DIR, "staged.json")):
+            if os.path.exists(f):
+                os.remove(f)
+    return state
+
+
+def from_file(path, now_ok):
+    name = os.path.basename(path)
+    if not (name.startswith("vipcon-device-") and name.endswith(".tar.gz")):
+        sys.exit("expected vipcon-device-<version>.tar.gz")
+    version = name[len("vipcon-device-"):-len(".tar.gz")]
+    sig = path + ".sig"
+    if not os.path.exists(sig):
+        sys.exit(f"missing {sig} (copy the .sig next to the release)")
+    while meeting_running() and not now_ok:
+        print("a meeting is running; waiting (Ctrl+C to stop, --now to install anyway)", flush=True)
+        time.sleep(30)
+    return apply(path, sig, version, 0)
+
+
+def status():
+    print(f"running:   {running_version() or 'unknown'}")
+    print(f"installed: {os.path.realpath(CURRENT) if os.path.exists(CURRENT) else 'no bundle kept (installed by hand)'}")
+    staged = read_json(os.path.join(UPDATE_DIR, "staged.json"))
+    print(f"waiting:   {staged.get('version', 'nothing')}{' (urgent)' if staged.get('urgent') else ''}")
+    r = read_json(os.path.join(UPDATE_DIR, "result.json"))
+    print(f"last:      {r.get('state', 'none')} {r.get('version', '')} {r.get('detail', '')}".rstrip())
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--auto", action="store_true")
+    g.add_argument("--from", dest="path")
+    g.add_argument("--status", action="store_true")
+    p.add_argument("--now", action="store_true", help="with --from: do not wait for meetings to end")
+    a = p.parse_args()
+    if a.status:
+        status()
+        return 0
+    if os.geteuid() != 0:
+        sys.exit("run as root")
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("another update is running")
+            return 0
+        state = auto() if a.auto else from_file(a.path, a.now)
+    if state not in ("nothing", "outside window", "meeting running", "current"):
+        print(state)
+    return 1 if state in ("failed", "rolled_back") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

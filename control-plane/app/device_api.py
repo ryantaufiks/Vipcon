@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
 import config
@@ -36,6 +36,10 @@ from services import (
     sync_wg_peers,
     wg_handshake_age,
     WG_KEY_RE,
+    record_update,
+    release_offer,
+    release_path,
+    wanted_release,
 )
 from web_common import client_ip
 
@@ -133,6 +137,8 @@ def heartbeat(request: Request, device=Depends(signed_device), db=Depends(get_db
     )
     first_contact = device.last_seen_at is None
     device.last_seen_at = now()
+    record_update(device, data.get("update"))
+    offer = release_offer(db, device, str(data.get("app_version") or ""))
     publish_lan_dns(device, str(data.get("lan_ip") or ""))
     status, _ = license_status(db, device)
     logo = logo_for_device(db, device)
@@ -166,6 +172,9 @@ def heartbeat(request: Request, device=Depends(signed_device), db=Depends(get_db
         "wireguard": wireguard,
         # Seconds since the server last heard from this device's tunnel (None: never, or no tunnel).
         "wireguard_handshake_age": wg_handshake_age(device) if wireguard else None,
+        # Over-the-air update: the signed release to fetch (GET /api/v1/release/<version>) and install
+        # when no meeting runs. None when the device already runs the release it should.
+        "release": offer,
     }
 
 
@@ -346,3 +355,15 @@ def delete_backups(locator: str, request: Request, device=Depends(signed_device)
     audit(db, f"device:{device.device_id}", "device.backup_deleted", locator[:8], client_ip(request))
     db.commit()
     return {"ok": True, "removed": removed}
+
+
+@router.get("/release/{version}")
+def release_file(version: str, device=Depends(signed_device), db=Depends(get_db)):
+    """The release bundle this device has been offered (and only that one)."""
+    wanted = wanted_release(db, device)
+    if not wanted or wanted.version != version:
+        raise HTTPException(404, "no such release for this device")
+    path = release_path(version)
+    if not os.path.exists(path):
+        raise HTTPException(404, "release file missing")
+    return FileResponse(path, media_type="application/gzip", filename=os.path.basename(path))

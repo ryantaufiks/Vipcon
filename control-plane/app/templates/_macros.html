@@ -37,6 +37,11 @@
 <span class="badge {{ 'b-warn' if overdue else {'active': 'b-ok', 'suspended': 'b-warn', 'expired': 'b-off'}.get(c.status, '') }}">{{ 'overdue' if overdue else c.status }}</span>
 {%- endmacro %}
 
+{% macro update_badge(d) -%}
+{% if d.update_state %}<span class="badge {{ {'installed': 'b-ok', 'rolled_back': 'b-bad', 'failed': 'b-bad', 'staged': 'b-off', 'waiting': 'b-off', 'installing': 'b-warn'}.get(d.update_state, 'b-off') }}">{{ d.update_state.replace('_', ' ') }} {{ d.update_version }}</span>
+{% if d.update_detail %}<div class="muted small">{{ d.update_detail }}</div>{% endif %}<div class="muted small">{{ d.update_at|dt }}</div>{% else %}<span class="muted">—</span>{% endif %}
+{%- endmacro %}
+
 {% macro yesno(v, yes='Yes', no='No') -%}
 <span class="badge {{ 'b-ok' if v else 'b-off' }}">{{ yes if v else no }}</span>
 {%- endmacro %}
