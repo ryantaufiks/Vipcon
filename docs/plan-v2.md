@@ -1,0 +1,224 @@
+# VIPCON v2: stabil, tahan jaringan sulit, siap diserahkan sekali pasang
+
+Rencana pengembangan VIPCON berikutnya. Dokumen ini menggantikan draf "Vipcon v2: LiveKit
+Replacement Blueprint" (29-11-2026). Tujuannya tetap sama dengan draf itu: lebih stabil, lebih
+tahan CGNAT dan firewall, aman, dan tidak bisa "dikunci" oleh pihak ketiga. Caranya berbeda:
+**LiveKit dipertahankan** sebagai media engine, dan bagian terbaik draf itu (terowongan
+WireGuard, firewall, buffer UDP, monitoring, uji beban) diterapkan di sekelilingnya.
+
+## 1. Keputusan
+
+| Keputusan | Alasan singkat |
+|---|---|
+| LiveKit tetap dipakai, versi dikunci (sekarang v1.13.11) | Open source (Apache 2.0), berjalan sepenuhnya di Pi, tanpa layanan pihak ketiga dan tanpa lisensi berbayar. Bagian tersulit WebRTC (kontrol kemacetan, NACK/PLI, simulcast, reconnect, Safari) sudah matang. Kalau perlu, bisa di-fork. |
+| Tidak membangun SFU sendiri sekarang | Perkiraan 4–9 bulan kerja engineer WebRTC untuk setara produksi; selama itu kualitas meeting turun. Penghematan RAM kecil (LiveKit ±52 MB di Pi). |
+| Terowongan **WireGuard** keluar dari Pi ke server relay | Menutup tiga celah yang masih terbuka: CGNAT, IP publik kantor yang berubah, dan restart LiveKit karena perubahan IP. |
+| Cloudflare Tunnel dan Tailscale tetap wajib | Cloudflare: link publik untuk halaman dan signaling. Tailscale: jalur dukungan teknis. |
+| Pintu tetap terbuka untuk engine lain | Lapisan `vipcon-rtc` di frontend dan `livekit_admin.py` di backend menjadi satu-satunya tempat yang tahu soal LiveKit. |
+
+## 2. Yang sudah berjalan (v1.x, per `main` 10b3fea)
+
+| Area | Kondisi |
+|---|---|
+| Media | LiveKit di Pi: **satu port UDP (7882) untuk semua rapat** + TCP 7881; API dan signaling hanya di localhost lewat Caddy |
+| Akses internet | Cloudflare Tunnel per device (`<site>.<root>`), hanya halaman meeting dan API tamu |
+| Relay media | coturn di server: UDP/TCP 3478 dan **TLS 443**, kredensial TURN REST 4 jam |
+| Enkripsi | DTLS-SRTP selalu; **E2EE opsional** per rapat (LiveKit E2EE, kunci hanya di fragmen link undangan) |
+| Akun | Client Admin, Host, Member; 2FA (TOTP); pemulihan admin dan Recovery Kit |
+| Data | Tanpa rekaman; backup terenkripsi opsional dengan kunci milik klien |
+| Moderasi | Lobby, admit/tolak, mute, mute semua, kunci rapat, keluarkan (tidak bisa langsung masuk lagi) |
+| Device | Kiosk LCD, setup Wi-Fi lewat hotspot, port LAN hanya 80/443/7881/7882 (+22 untuk dukungan) |
+
+## 3. Masalah nyata yang ingin diselesaikan
+
+1. **Kantor di belakang CGNAT atau IP publik yang berubah.** Relay saat ini menjangkau Pi lewat
+   IP publik kantor yang dicari agent dengan STUN dan ditulis ke `node_ip` LiveKit. IP yang
+   berubah baru diterapkan saat tidak ada rapat (LiveKit harus restart); di antaranya tamu luar
+   bisa gagal mendapat media. Belum teruji di belakang CGNAT.
+2. **Buffer UDP kernel terlalu kecil.** LiveKit memperingatkan "UDP receive buffer is too small"
+   (425 KB, disarankan 5 MB): risiko paket hilang saat ramai.
+3. **Kapasitas belum terukur.** Belum ada angka resmi berapa rapat dan peserta yang sanggup
+   ditangani Pi 4 sebelum suhu atau CPU menjadi batas.
+4. **Kesehatan tidak terlihat.** Admin klien dan superadmin tidak bisa melihat kualitas rapat
+   (bitrate, paket hilang) atau beban device.
+5. **Device tidak bisa disentuh setelah diserahkan.** Update dan perbaikan harus bisa sampai tanpa
+   SSH (lihat Fase 0).
+
+## 4. Arsitektur target
+
+```mermaid
+graph TB
+    subgraph Kantor["Kantor klien (LAN)"]
+        PL["Peserta di kantor"]
+        subgraph Pi["VIPCON Pi"]
+            Caddy["Caddy :443"]
+            App["Device app (FastAPI)"]
+            LK["LiveKit (pinned)<br/>UDP 7882 / TCP 7881"]
+            CF["cloudflared"]
+            WG["wg-vipcon<br/>10.88.x.y"]
+            Agent["agent"]
+        end
+    end
+    subgraph Cloud["Server VIPCON"]
+        CP["Control plane"]
+        WGS["WireGuard 51820/udp<br/>10.88.0.1"]
+        TURN["coturn 3478 + TLS 443"]
+    end
+    subgraph Luar["Internet"]
+        PR["Tamu dari luar"]
+        CFE["Cloudflare"]
+    end
+
+    PL -- "HTTPS / WSS" --> Caddy
+    PL <-- "media langsung (LAN)" --> LK
+    PR -- "halaman + signaling" --> CFE -- "tunnel" --> CF --> Caddy
+    PR <-- "media (UDP/TCP/TLS)" --> TURN
+    TURN <-- "media lewat 10.88.0.0/16" --> WGS
+    WGS == "terowongan keluar dari Pi<br/>(tanpa port forwarding)" ==> WG
+    WG --- LK
+    Agent -. "heartbeat, config, update" .-> CP
+```
+
+Perubahan utamanya hanya satu jalur: **relay → WireGuard → Pi**, menggantikan relay → IP
+publik kantor → Pi. Pi membuka terowongan keluar (UDP 51820) dan menjaganya tetap hidup, jadi
+CGNAT, firewall yang hanya mengizinkan koneksi keluar, dan IP yang berubah tidak lagi berpengaruh.
+
+## 5. Fase
+
+### Fase 0 — Siap diserahkan sekali pasang (sedang berjalan)
+
+Branch `feat/handover-ready` (perlu disusun ulang di atas `main` terbaru).
+
+- [x] `setup-pi.sh`: satu perintah dari Raspberry Pi OS bersih (Docker, Tailscale, driver LCD,
+      stack, self-test)
+- [x] `harden-os.sh`: batas log, watchdog, pembersihan mingguan
+- [x] `vipcon-selftest` dan `vipcon-handover`
+- [ ] **Update OTA bertanda tangan**: control plane menerbitkan paket rilis (ditandatangani
+      Ed25519), agent mengunduh lewat HTTPS keluar, pasang saat tidak ada rapat, health-check,
+      rollback otomatis; cadangan update lewat flashdisk USB untuk device offline
+- [ ] Sesuaikan dengan pemulihan admin yang sudah ada (PR #12, #14)
+- [ ] SOP onboarding dan kartu serah terima
+
+**Selesai bila:** device baru dari kartu SD kosong sampai PASS dengan satu perintah, dan satu
+rilis bisa sampai ke device tanpa SSH, termasuk rollback saat gagal.
+
+### Fase 1 — Terowongan WireGuard untuk media
+
+**Server**
+- `wg0` di server, `10.88.0.1/16`, UDP 51820 (buka di firewall Lighthouse).
+- Layanan kecil `wg-sync` (container dengan `NET_ADMIN`, host network) menyamakan peer `wg0`
+  dengan daftar device di database (`wg syncconf`, tanpa memutus peer lain).
+- coturn: `allowed-peer-ip=10.88.0.0-10.88.255.255` (sekarang 10.0.0.0/8 ditolak; aturan izin
+  lebih spesifik), sehingga relay hanya bisa meneruskan ke device lewat terowongan.
+
+**Control plane**
+- Kolom device: `wg_pubkey`, `wg_ip` (dialokasikan dari 10.88.0.0/16, tidak pernah dipakai ulang).
+- Endpoint bertanda tangan `POST /api/v1/wireguard`: device mengirim public key-nya, menerima
+  `wg_ip`, public key server, endpoint. **Private key dibuat di Pi dan tidak pernah keluar.**
+
+**Device**
+- Unit host `vipcon-wg.service` (`wg-quick@wg-vipcon` dari `/etc/appliance/wg/`), dimulai
+  **sebelum** `appliance.service` (LiveKit hanya membaca daftar interface saat mulai),
+  `PersistentKeepalive = 25`.
+- Agent: buat key sekali, daftarkan, tulis config; host yang menyalakan interface (pola yang sama
+  dengan `vipcon-livekit-restart.path`).
+- LiveKit tetap `node_ip` = IP LAN; kandidat `10.88.x.y` muncul dari interface `wg-vipcon`
+  (`advertise_internal_ip`). Setelah terbukti, alur STUN dan `node_ip` publik di agent dihapus,
+  sehingga tidak ada lagi restart LiveKit karena perubahan IP.
+- Tanpa internet: terowongan diam, rapat di LAN tetap jalan (sudah begitu sekarang).
+
+**Uji:** tamu dari data seluler dengan Pi di belakang CGNAT (hotspot HP), IP kantor diganti di
+tengah hari, dan jaringan yang hanya membuka 443.
+
+**Selesai bila:** tamu luar mendapat media di ketiga kondisi itu tanpa restart LiveKit.
+
+### Fase 2 — Hardening jaringan device
+
+- `sysctl` (`/etc/sysctl.d/90-vipcon-net.conf`): `net.core.rmem_max` dan `wmem_max` 5 MB,
+  `rmem_default` 1 MB; peringatan LiveKit hilang.
+- Firewall nftables **statis** milik VIPCON (tabel sendiri, aturan Docker tidak disentuh): dari
+  LAN hanya 80, 443, 7881/tcp, 7882/udp; 22 hanya lewat Tailscale; masuk dari `wg-vipcon` hanya
+  7882/udp dan 7881/tcp; sisanya ditolak.
+- Batas laju join dan passcode di Caddy untuk jalur publik (melengkapi batas di app).
+
+**Selesai bila:** `vipcon-selftest` memeriksa buffer dan firewall, dan pemindaian dari LAN hanya
+melihat port di atas.
+
+### Fase 3 — Monitoring dan kesehatan
+
+- LiveKit: metrik Prometheus di `127.0.0.1` dan webhook ke device app.
+- Panel **Kesehatan** di `/admin`: rapat aktif, peserta, bitrate, paket hilang per peserta, CPU,
+  suhu, ruang disk, status internet (tunnel, relay, WireGuard).
+- Heartbeat mengirim ringkasan tanpa data pribadi (jumlah rapat/peserta, suhu, paket hilang
+  rata-rata, versi) agar superadmin melihat seluruh armada di console, dengan peringatan bila
+  device panas, disk hampir penuh, atau offline.
+
+**Selesai bila:** gangguan kualitas rapat terlihat di console tanpa SSH.
+
+### Fase 4 — Uji beban dan batas resmi
+
+- Alat uji beban LiveKit (`lk load-test`) dari mesin di LAN yang sama dan lewat relay.
+- Skenario: 1, 3, 5 rapat bersamaan; 4–20 peserta; kamera 720p dan screen share; E2EE nyala dan
+  mati; Pi 4 dengan casing aslinya (cek throttling suhu).
+- Hasil: angka resmi per plan (Standard, Pro, Enterprise) dan rekomendasi hardware (Pi 4, Pi 5,
+  Orange Pi 5); batas ditegakkan oleh lisensi (`max_participants`, `max_concurrent_meetings`).
+
+**Selesai bila:** batas di landing page dan di lisensi berasal dari hasil uji, bukan perkiraan.
+
+### Fase 5 — Lapisan `vipcon-rtc`
+
+- Modul kecil `device/web/src/rtc/` yang membungkus `livekit-client`: sambung, terbitkan
+  kamera/mic/layar, daftar peserta, event, E2EE. `Room.jsx`, `VideoTile.jsx`, `Panels.jsx`,
+  `e2ee.js` hanya memakai modul ini.
+- Backend: `livekit_admin.py` sudah menjadi lapisan serupa; semua akses LiveKit lewat situ.
+
+**Selesai bila:** tidak ada import `livekit-client` di luar `rtc/`. Mengganti engine nantinya
+hanya menyentuh dua lapisan ini.
+
+### Fase 6 — Evaluasi engine lain (hanya bila ada pemicu)
+
+Pemicu: hasil Fase 4 menunjukkan batas yang tidak bisa diatasi dengan hardware, fitur wajib
+yang tidak didukung LiveKit, atau perubahan lisensi LiveKit.
+Metode: prototipe (Pion/Go) di belakang `vipcon-rtc`, dijalankan berdampingan di device uji,
+dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skenario.
+
+### Lanjutan E2EE (setelah Fase 3)
+
+- Kunci diganti saat peserta dikeluarkan (peserta yang dikeluarkan tidak bisa mendekripsi rapat
+  berikutnya), memakai rotasi kunci LiveKit E2EE.
+- MLS hanya bila ada klien yang mensyaratkan; belum ada library browser yang matang.
+
+## 6. Yang sengaja tidak diambil dari draf sebelumnya
+
+| Usulan draf | Alasan tidak diambil |
+|---|---|
+| SFU sendiri (Rust/Go) pengganti LiveKit | Lihat Keputusan; jadi Fase 6 bersyarat |
+| Port UDP acak per rapat (40001–40005) dan "stealth mode" | Sekarang satu port untuk semua rapat; port hanya terbuka di LAN dan hanya menjawab STUN dengan kredensial ICE yang valid. Aturan nftables dinamis menambah titik gagal. |
+| Blokir otomatis IP setelah >5 paket tidak valid/detik | Semua tamu luar datang dari **satu IP relay**; satu blokir memutus semuanya (DoS buatan sendiri). Firewall statis (Fase 2) sudah membatasi siapa yang bisa mengirim. |
+| MLS untuk pertukaran kunci | Belum ada library browser yang matang; E2EE saat ini sudah menutup akses device dan relay |
+| RAM idle < 150 MB untuk seluruh sistem | Tidak realistis dengan Docker, FastAPI, Caddy dan OS (sekarang ±430 MB, cukup lega di Pi 4 GB) |
+| TURN di port 5349 | Diblokir di jaringan yang hanya membuka 443; sudah memakai TLS 443 |
+
+## 7. Risiko
+
+| Risiko | Mitigasi |
+|---|---|
+| Satu server relay = satu titik gagal untuk tamu luar | Rapat di LAN tidak terdampak; Fase 3 memberi peringatan; relay kedua di region lain bila jumlah klien bertambah (konfigurasi, bukan kode) |
+| Kuota traffic server | Metering relay per device di Fase 3; batas per plan |
+| Update OTA gagal di lokasi klien | Rollback otomatis + health-check; paket bertanda tangan; update hanya saat tidak ada rapat |
+| Versi LiveKit tertinggal | Update LiveKit lewat OTA setelah lolos skenario Fase 4 di device uji |
+
+## 8. Urutan dan perkiraan
+
+| Fase | Perkiraan |
+|---|---|
+| 0. Sekali pasang + OTA | 1–2 minggu |
+| 1. WireGuard | 1–2 minggu |
+| 2. Hardening jaringan | 2–3 hari |
+| 3. Monitoring | 1–2 minggu |
+| 4. Uji beban | 3–5 hari |
+| 5. `vipcon-rtc` | 3–5 hari |
+| 6. Engine lain | hanya bila dipicu |
+
+Fase 2 kecil dan bisa disisipkan kapan saja; Fase 1 sebaiknya sebelum device kedua dipasang di
+lokasi klien.
