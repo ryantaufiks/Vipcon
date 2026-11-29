@@ -499,7 +499,8 @@ def sync_wg_peers(db):
             peers.append({"device_id": d.device_id, "public_key": d.wg_public_key,
                           "allowed_ip": wg_address(d) + "/32"})
     body = json.dumps({"peers": peers}, indent=1, sort_keys=True)
-    path = os.path.join(WG_DIR, "peers.json")
+    # /wg/peers belongs to this app; /wg itself (with the server's private key) stays wg-sync's.
+    path = os.path.join(WG_DIR, "peers", "peers.json")
     try:
         with open(path) as f:
             if f.read() == body:
@@ -507,12 +508,15 @@ def sync_wg_peers(db):
     except OSError:
         pass
     try:
-        os.makedirs(WG_DIR, exist_ok=True)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "w") as f:
             f.write(body)
         os.replace(path + ".tmp", path)
-    except OSError:
-        return None  # e.g. tests or a read-only checkout; retried on the next pass
+    except OSError as e:
+        import logging
+
+        logging.getLogger("control-plane.wireguard").warning("cannot write %s: %s", path, e)
+        return None  # retried on the next pass
     return peers
 
 

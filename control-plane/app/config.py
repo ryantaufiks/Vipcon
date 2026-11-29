@@ -54,7 +54,8 @@ TURN_TLS_PORT = int(env("TURN_TLS_PORT", "443"))
 # WireGuard: each device with internet access keeps a tunnel open to this server, and the TURN
 # relay reaches the device's LiveKit through it (no port forwarding, works behind CGNAT and when
 # the office IP changes). WG_ENDPOINT is what devices dial (host:port); empty disables it.
-# The wg-sync service owns the interface and the server key; it shares WG_DIR with this app.
+# The wg-sync service owns the interface and the server key in WG_DIR; this app writes the peer
+# list to WG_DIR/peers (the only part of it this app can write).
 WG_ENDPOINT = env("WG_ENDPOINT")
 WG_DIR = env("WG_DIR", "/wg")
 WG_NETWORK = "10.88.0.0/16"  # server 10.88.0.1; device N (primary key) gets 10.88.0.0 + N + 1

@@ -652,7 +652,7 @@ def test_internet_access_tunnel(client, admin, monkeypatch):
     r = signed(client, agent, "/api/v1/wireguard", {"public_key": device_pub})
     assert r.status_code == 200 and r.json()["peer_public_key"] == device_pub
     assert hb()["wireguard"]["peer_public_key"] == device_pub
-    with open(os.path.join(wgdir, "peers.json")) as f:
+    with open(os.path.join(wgdir, "peers", "peers.json")) as f:
         peers = json.load(f)["peers"]
     assert peers == [{"device_id": dev, "public_key": device_pub, "allowed_ip": expected_ip + "/32"}]
 
@@ -670,7 +670,7 @@ def test_internet_access_tunnel(client, admin, monkeypatch):
     db = SessionLocal()
     assert services.sync_wg_peers(db) == []
     db.close()
-    with open(os.path.join(wgdir, "peers.json")) as f:
+    with open(os.path.join(wgdir, "peers", "peers.json")) as f:
         assert json.load(f)["peers"] == []
 
     # A new Site ID moves the public name.
