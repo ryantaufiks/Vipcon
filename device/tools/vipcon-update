@@ -130,11 +130,28 @@ def extract(tarball, version):
 
 # ---------------------------------------------------------------- install, check, roll back
 
+LAST_ERROR = {"line": ""}
+
+
 def install(bundle_dir):
+    """Run the bundle's installer; its output goes to the log, and the last line that looks like an
+    error is kept for the console (so a failed update can be understood without SSH)."""
     log(f"installing from {bundle_dir}")
+    LAST_ERROR["line"] = ""
     with open(LOG, "a") as out:
-        p = subprocess.run([os.path.join(bundle_dir, INSTALLER)], stdout=out, stderr=subprocess.STDOUT,
-                           timeout=INSTALL_TIMEOUT)
+        p = subprocess.Popen([os.path.join(bundle_dir, INSTALLER)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors="replace")
+        deadline = time.time() + INSTALL_TIMEOUT
+        for line in p.stdout:
+            out.write(line)
+            low = line.lower()
+            if "error" in low or "failed" in low or "not found" in low:
+                LAST_ERROR["line"] = line.strip()[:160]
+            if time.time() > deadline:
+                p.kill()
+                LAST_ERROR["line"] = "the installer took too long"
+                break
+        p.wait()
     return p.returncode == 0
 
 
@@ -205,7 +222,7 @@ def apply(tarball, sig_path, version, attempt, health_timeout=None):
         return "failed"
     result(version, attempt, "installing", f"from {running_version() or 'unknown'}")
     since = time.time()
-    problem = None if install(bundle) else "the installer failed (see /var/log/vipcon-update.log)"
+    problem = None if install(bundle) else "the installer failed: " + (LAST_ERROR["line"] or "see /var/log/vipcon-update.log")
     if not problem:
         problem = wait_healthy(version, since, health_timeout)
     if not problem:

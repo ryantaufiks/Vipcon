@@ -85,22 +85,44 @@ CGNAT, firewall yang hanya mengizinkan koneksi keluar, dan IP yang berubah tidak
 
 ## 5. Fase
 
-### Fase 0 — Siap diserahkan sekali pasang (sedang berjalan)
+### Fase 0 — Siap diserahkan sekali pasang (sedang berjalan; sisa SOP dan pemulihan admin)
 
-Branch `feat/handover-ready` (perlu disusun ulang di atas `main` terbaru).
+Branch `feat/fase0` (pekerjaan `feat/handover-ready`, disusun ulang di atas `main`).
 
 - [x] `setup-pi.sh`: satu perintah dari Raspberry Pi OS bersih (Docker, Tailscale, driver LCD,
       stack, self-test)
 - [x] `harden-os.sh`: batas log, watchdog, pembersihan mingguan
-- [x] `vipcon-selftest` dan `vipcon-handover`
-- [ ] **Update OTA bertanda tangan**: control plane menerbitkan paket rilis (ditandatangani
-      Ed25519), agent mengunduh lewat HTTPS keluar, pasang saat tidak ada rapat, health-check,
-      rollback otomatis; cadangan update lewat flashdisk USB untuk device offline
+- [x] `vipcon-selftest` dan `vipcon-handover`, disesuaikan dengan Fase 1–3: handover tidak lagi
+      membuat firewall sendiri (namanya bentrok dengan firewall Fase 2), self-test memeriksa firewall,
+      netcheck, WireGuard, dan health summary. Di Pi uji: 43 PASS, 0 WARN, 0 FAIL.
+- [x] **Update OTA bertanda tangan** (lihat "Hasil OTA" di bawah)
 - [ ] Sesuaikan dengan pemulihan admin yang sudah ada (PR #12, #14)
 - [ ] SOP onboarding dan kartu serah terima
 
 **Selesai bila:** device baru dari kartu SD kosong sampai PASS dengan satu perintah, dan satu
 rilis bisa sampai ke device tanpa SSH, termasuk rollback saat gagal.
+
+**Hasil OTA (29-11-2026): lulus.**
+
+| Bagian | Isi |
+|---|---|
+| Kunci rilis | Ed25519, dibuat `scripts/release-key.sh` di mesin build (`~/.config/vipcon/release-key.pem`, harus dicadangkan offline). Hanya kunci publik yang ada di repo, di control plane, dan di device. |
+| Paket | `scripts/make-release.sh`: bundle device (sekitar 0,4 MB) dan `.sig`. |
+| Console | Halaman **Releases**: unggah (tanda tangan diperiksa sebelum disimpan), roll out, urgent, retry, hapus; pin versi per device; status update per device beserta alasannya. |
+| Agent | Mengunduh rilis yang ditawarkan heartbeat, memeriksa SHA-256 dan tanda tangan, lalu menaruhnya di `/etc/appliance/update`. Versi yang di-rollback tidak diunduh lagi sampai Retry. |
+| `vipcon-update` (host) | Timer 10 menit. Pasang hanya bila tidak ada rapat, pukul 01:00–05:00 (atau segera bila urgent). Cek versi, 4 container, meeting server, dan heartbeat baru selama 5 menit; bila gagal, bundle sebelumnya dipasang ulang. `--from` untuk USB. |
+
+Uji di Pi (`client1`):
+
+| Rilis | Hasil |
+|---|---|
+| A | dipasang sebagai basis (bundle disimpan di `/var/lib/vipcon/releases`) |
+| B (urgent) | diunduh dan diverifikasi oleh agent, terpasang dalam sekitar 3,5 menit, sehat; console: *installed 2026.11.29-b* |
+| C (sengaja rusak: image LiveKit tidak ada) | installer gagal, otomatis kembali ke B dalam sekitar 5 menit; console: *rolled back*, alasan dan "back on 2026.11.29-b"; C tidak diunduh ulang |
+
+Catatan: pemasangan masih membangun image app dan agent serta menarik image LiveKit dan Caddy dari
+Docker Hub. Gangguan jaringan berujung rollback, bukan device rusak. Menyertakan image siap pakai di
+dalam paket bisa jadi langkah berikutnya.
 
 ### Fase 1 — Terowongan WireGuard untuk media (berjalan di produksi; sisa uji jaringan sulit)
 
@@ -400,7 +422,7 @@ dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skena
 
 | Fase | Perkiraan |
 |---|---|
-| 0. Sekali pasang + OTA | 1–2 minggu |
+| 0. Sekali pasang + OTA | 1–2 minggu (**OTA selesai**; sisa SOP dan pemulihan admin) |
 | 1. WireGuard | 1–2 minggu (**berjalan di produksi**; sisa uji jaringan sulit) |
 | 2. Hardening jaringan | 2–3 hari (**berjalan di produksi**; sisa Caddy dan selftest) |
 | 3. Monitoring | 1–2 minggu (**berjalan di produksi**; sisa notifikasi) |

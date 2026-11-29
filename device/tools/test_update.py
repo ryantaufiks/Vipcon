@@ -48,7 +48,7 @@ def make_bundle(upd, version, inside=None, installer_ok=True, breaks=False):
     script += f'echo "{version}" > "$VIPCON_ETC/version"\n'
     script += f'mkdir -p "$(dirname "$VIPCON_CURRENT")"; ln -sfn "$(cd "$(dirname "$0")/.." && pwd)" "$VIPCON_CURRENT"\n'
     script += ('touch "$VIPCON_ETC/broken"\n' if breaks else 'rm -f "$VIPCON_ETC/broken"\n')
-    script += "exit 0\n" if installer_ok else "exit 3\n"
+    script += "exit 0\n" if installer_ok else 'echo "Error response from daemon: manifest for x not found"\nexit 3\n'
     path = upd.tmp / f"vipcon-device-{version}.tar.gz"
     with tarfile.open(path, "w:gz") as t:
         for name, data, mode in (("vipcon-device/VERSION", (inside or version) + "\n", 0o644),
@@ -86,6 +86,8 @@ def test_rolls_back_when_unhealthy_or_install_fails(upd):
     failing = make_bundle(upd, "1.2.0", installer_ok=False)
     assert upd.apply(str(failing), str(failing) + ".sig", "1.2.0", 1) == "rolled_back"
     assert upd.running_version() == "1.0.0"
+    detail = json.loads(open(os.path.join(upd.UPDATE_DIR, "result.json")).read())["detail"]
+    assert "manifest for x not found" in detail and "back on 1.0.0" in detail  # the reason reaches the console
 
 
 def test_refuses_wrong_signature_or_version(upd):
