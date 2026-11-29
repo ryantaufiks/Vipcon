@@ -24,7 +24,8 @@ OPT = "/opt/appliance"
 PASS, WARN, FAIL, INFO = "PASS", "WARN", "FAIL", "INFO"
 RESULTS = []
 
-# Listeners allowed on the network (everything else must be on localhost or Tailscale).
+# Listeners expected on the network. The firewall (vipcon-firewall) already decides who can reach
+# them; this is a second look for anything new that listens.
 LAN_TCP = {22: "ssh (Tailscale only after handover)", 80: "caddy", 443: "caddy", 7881: "livekit media"}
 LAN_UDP = {443: "caddy http/3", 7882: "livekit media", 41641: "tailscale", 68: "dhcp", 546: "dhcpv6", 5353: "mdns"}
 EPHEMERAL_OK = {"cloudflared", "tailscaled", "livekit-server", "NetworkManager", "dhclient", "systemd-timesyn"}
@@ -48,8 +49,10 @@ def run(args, timeout=20):
 
 def http(url, timeout=8, verify=True):
     ctx = ssl.create_default_context() if verify else ssl._create_unverified_context()
+    # Cloudflare turns away Python's default User-Agent, so the public-link check would always fail.
+    req = urllib.request.Request(url, headers={"User-Agent": "vipcon-selftest"})
     try:
-        with urllib.request.urlopen(url, timeout=timeout, context=ctx) as r:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             return r.status, r.read(4096).decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, ""
@@ -67,6 +70,7 @@ def check(group, name, status, detail=""):
 def services():
     for unit, required in (("docker", True), ("appliance", True), ("vipcon-kiosk", True),
                            ("vipcon-netsetup", True), ("vipcon-livekit-restart.path", True),
+                           ("vipcon-firewall", True), ("vipcon-wg.path", True),
                            ("tailscaled", True), ("vipcon-cleanup.timer", False)):
         code, out, _ = run(["systemctl", "is-active", unit])
         ok = out == "active"
@@ -149,7 +153,20 @@ def local_services():
     status, _ = http("http://127.0.0.1:8000/healthz", verify=False)
     check("Services", "device app", PASS if status == 200 else FAIL, f"healthz {status}")
     status, _ = http("http://127.0.0.1:7880/", verify=False)
-    check("Services", "LiveKit", PASS if status == 200 else FAIL, f"{status}")
+    check("Services", "meeting server", PASS if status == 200 else FAIL, f"{status}")
+    # The device app's own view (what the Health page and the console see).
+    status, body = http("http://127.0.0.1:8000/api/v1/internal/health-summary", verify=False)
+    try:
+        summary = json.loads(body) if status == 200 else {}
+    except ValueError:
+        summary = {}
+    ok = summary.get("livekit_ok") is True
+    check("Services", "health summary", PASS if ok else FAIL,
+          f"{summary.get('meetings_active', 0)} meeting(s), {summary.get('participants', 0)} people" if ok
+          else f"meeting server not reachable from the app ({status})")
+    now = ((summary.get("throttled") or {}).get("now") or []) if ok else []
+    if now:
+        check("Hardware", "power and heat", WARN, "throttled: " + ", ".join(now))
 
 
 def internet():
@@ -164,6 +181,31 @@ def internet():
     lk = read(f"{ETC}/livekit.yaml")
     check("Internet access", "media relay (TURN)", PASS if "turn_servers:" in lk else WARN,
           "configured" if "turn_servers:" in lk else "not configured yet (agent applies it between meetings)")
+    # The tunnel the relay reaches this device through (handshake age as the server sees it).
+    try:
+        status = json.loads(read(f"{ETC}/status.json", "{}") or "{}")
+    except ValueError:
+        status = {}
+    wg = status.get("wireguard") or {}
+    if not wg.get("address"):
+        check("Internet access", "relay tunnel (WireGuard)", WARN, "not set up yet (agent configures it after the first heartbeat)")
+    else:
+        age = wg.get("handshake_age")
+        if age is not None and wg.get("reported_at"):
+            age += max(0, time.time() - wg["reported_at"])
+        check("Internet access", "relay tunnel (WireGuard)", PASS if age is not None and age < 180 else FAIL,
+              f"{wg['address']}, handshake {int(age)} s ago" if age is not None else f"{wg['address']}, no handshake yet")
+
+
+def network_hardening():
+    """Phase 2: the firewall, UDP buffers and where the media port listens (vipcon-netcheck)."""
+    code, out, err = run(["vipcon-netcheck"])
+    if not out:
+        check("Network", "vipcon-netcheck", FAIL, err or "not installed")
+        return
+    for line in out.splitlines():
+        status, _, detail = line.partition(" ")
+        check("Network", detail.strip(), PASS if status == "ok" else FAIL)
 
 
 def ports():
@@ -172,6 +214,7 @@ def ports():
         check("Ports", "listeners", WARN, "ss failed (run as root)")
         return
     ts_ips = set(run(["tailscale", "ip"])[1].split())
+    wg_port = run(["wg", "show", "wg-vipcon", "listen-port"])[1].strip()  # kernel socket: no process name
     bad = []
     for line in out.splitlines():
         parts = line.split()
@@ -181,16 +224,16 @@ def ports():
         proc = re.search(r'users:\(\("([^"]+)"', line)
         proc = proc.group(1) if proc else "?"
         host, _, port = local.rpartition(":")
-        host = host.strip("[]").split("%")[0]
+        host = host.split("%")[0].strip("[]")  # [fd7a::1]%tailscale0 -> fd7a::1
         port = int(port) if port.isdigit() else -1
         if host in ("127.0.0.1", "::1") or host.startswith("127.") or host in ts_ips or host.startswith("fe80"):
             continue
         allowed = LAN_TCP if proto == "tcp" else LAN_UDP
-        if port in allowed or (proto == "udp" and proc in EPHEMERAL_OK):
+        if port in allowed or (proto == "udp" and (proc in EPHEMERAL_OK or str(port) == wg_port)):
             continue
         bad.append(f"{proto} {local} ({proc})")
     check("Ports", "network listeners", PASS if not bad else WARN,
-          "only Caddy, LiveKit media, Tailscale" if not bad else "unexpected: " + "; ".join(bad))
+          "only Caddy, meeting media, Tailscale, WireGuard" if not bad else "unexpected: " + "; ".join(bad))
 
 
 def hardware():
@@ -214,9 +257,9 @@ def hardening():
     _, wd, _ = run(["systemctl", "show", "-p", "RuntimeWatchdogUSec", "--value"])
     check("Hardening", "hardware watchdog", PASS if wd and wd not in ("0", "infinity") else FAIL, wd)
     sshd = read("/etc/ssh/sshd_config.d/90-vipcon.conf")
-    locked = "PasswordAuthentication no" in sshd and os.path.exists("/etc/vipcon/firewall.nft")
+    locked = "PasswordAuthentication no" in sshd
     check("Hardening", "handover lock", PASS if locked else INFO,
-          "SSH keys only, over Tailscale only" if locked else "not locked yet (run vipcon-handover)")
+          "SSH keys only (and over Tailscale only: firewall)" if locked else "not locked yet (run vipcon-handover)")
 
 
 def tailscale():
@@ -237,8 +280,8 @@ NETWORK_CHECKS = ("Control plane", "Office network", "Internet access")
 
 def run_all():
     RESULTS.clear()
-    for fn in (services, local_services, provisioning, control_plane, lan_name, internet, ports,
-               tailscale, hardware, hardening):
+    for fn in (services, local_services, provisioning, control_plane, lan_name, internet, network_hardening,
+               ports, tailscale, hardware, hardening):
         try:
             fn()
         except Exception as e:  # noqa: BLE001 - one broken check must not hide the others

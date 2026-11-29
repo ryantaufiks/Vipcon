@@ -3,8 +3,8 @@
 # leaves the bench:   sudo vipcon-handover        (add --force to lock despite failed checks)
 #
 #  1. runs the self-test and stops if anything FAILs;
-#  2. SSH: keys only, no root login, and reachable only over Tailscale (never from the client's
-#     network); Tailscale stays up for remote support;
+#  2. SSH: keys only, no root login; the device firewall already lets it in over Tailscale only
+#     (never from the client's network); Tailscale stays up for remote support;
 #  3. removes installation leftovers (bundles, device.json copies, shell history);
 #  4. writes a handover record to /etc/appliance/handover.txt and prints it.
 # Safe to re-run (e.g. after an update).
@@ -48,36 +48,14 @@ KbdInteractiveAuthentication no
 PermitRootLogin no
 CONF
 sshd -t && systemctl reload ssh
-install -d -m 755 /etc/vipcon
-# Own table (never "flush ruleset": that would also wipe Docker's rules).
-cat > /etc/vipcon/firewall.nft <<'NFT'
-table inet vipcon
-delete table inet vipcon
-table inet vipcon {
-    chain input {
-        type filter hook input priority filter; policy accept;
-        tcp dport 22 iifname != { "lo", "tailscale0" } drop comment "SSH over Tailscale only"
-    }
-}
-NFT
-cat > /etc/systemd/system/vipcon-firewall.service <<'UNIT'
-[Unit]
-Description=Vipcon firewall (SSH over Tailscale only)
-After=network-pre.target
-Wants=network-pre.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f /etc/vipcon/firewall.nft
-ExecStop=/usr/sbin/nft delete table inet vipcon
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable vipcon-firewall.service >/dev/null
-systemctl restart vipcon-firewall.service
+# SSH over Tailscale only is the device firewall's job (vipcon-firewall, installed with the stack):
+# port 22 is open on tailscale0 and nowhere else. Make sure it is really on before locking.
+systemctl is-active --quiet vipcon-firewall || { echo "The device firewall (vipcon-firewall) is not running." >&2; exit 1; }
+support_rules=$(nft list chain inet vipcon support 2>/dev/null || true)   # not piped into grep -q (pipefail)
+grep -q 'tcp dport 22 accept' <<<"$support_rules" ||
+    { echo "The firewall does not have the Tailscale SSH rule; re-run install-appliance.sh." >&2; exit 1; }
+# Older handovers wrote their own SSH-only table and unit with the same names; the stack's ones replace them.
+rm -f /etc/vipcon/firewall.nft
 echo "  $keys authorized key(s); password login off; port 22 closed on the office network"
 
 step "Installation leftovers"
