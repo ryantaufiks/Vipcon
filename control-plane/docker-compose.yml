@@ -45,10 +45,12 @@ services:
       TURN_TLS_HOST: ${TURN_TLS_HOST:-}
       WG_ENDPOINT: ${WG_ENDPOINT:-}
       WG_DIR: /wg
+      DOCS_DIR: /docs
     volumes:
       - appdata:/data
       - tls:/tls:ro
       - wg:/wg
+      - ../docs:/docs:ro   # the console's Docs pages
     ports:
       - "127.0.0.1:${CP_PORT:-8100}:8000"
     mem_limit: 256m

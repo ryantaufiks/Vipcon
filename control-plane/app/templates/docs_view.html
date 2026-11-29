@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_head with context %}
+{% block title %}{{ title }} · VIPCON Control{% endblock %}
+{% block content %}
+{{ page_head(title, doc.audience or None, '/docs', 'Docs') }}
+<div class="doc-layout">
+  {% if headings %}
+  <nav class="doc-toc" aria-label="On this page">
+    <div class="doc-toc-label">On this page</div>
+    {% for id, name in headings %}<a href="#{{ id }}">{{ name }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+  <article class="prose card">{{ body|safe }}</article>
+</div>
+{% endblock %}

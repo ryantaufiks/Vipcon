@@ -437,7 +437,7 @@ svg .step-pill{fill:var(--bg-elev);stroke:var(--line);stroke-width:1}
           <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           <span id="themeLabel">Theme</span>
         </button>
-        <button type="button" class="btn-ghost" onclick="window.print()" aria-label="Print or save as PDF">
+        <button type="button" class="btn-ghost" id="printBtn" aria-label="Print or save as PDF">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
           <span>Print / PDF</span>
         </button>
@@ -1238,6 +1238,8 @@ svg .step-pill{fill:var(--bg-elev);stroke:var(--line);stroke-width:1}
     if (stored === 'light' || stored === 'dark') root.setAttribute('data-theme', stored);
   } catch {}
   syncThemeUI();
+
+  document.getElementById('printBtn')?.addEventListener('click', () => { try { window.print(); } catch {} });
 
   themeBtn.addEventListener('click', () => {
     const next = effectiveTheme() === 'dark' ? 'light' : 'dark';

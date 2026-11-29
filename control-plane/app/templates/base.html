@@ -21,6 +21,7 @@
 {%- elif name == 'plans' %}<path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>
 {%- elif name == 'branding' %}<circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2C19.6 16.38 22 13.97 22 11c0-4.97-4.5-9-10-9Z"/>
 {%- elif name == 'releases' %}<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+{%- elif name == 'docs' %}<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
 {%- elif name == 'audit' %}<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>
 {%- elif name == 'account' %}<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>
 {%- elif name == 'logout' %}<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>
@@ -49,6 +50,7 @@
   ('/plans', 'Plans', 'plans', _path.startswith('/plans')),
   ('/branding', 'Branding', 'branding', _path.startswith('/branding')),
   ('/audit', 'Audit log', 'audit', _path.startswith('/audit')),
+  ('/docs', 'Docs', 'docs', _path.startswith('/docs')),
 ] %}
 <div class="shell">
   <input type="checkbox" id="nav-open" class="nav-toggle" aria-hidden="true">

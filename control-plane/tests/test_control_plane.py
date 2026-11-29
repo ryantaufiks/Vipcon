@@ -1164,3 +1164,27 @@ def test_agent_stages_only_verified_releases(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "update" / "staged.json").read_text())["attempt"] == 2
     agent.update_release(None)  # rollout stopped
     assert not (tmp_path / "update" / "staged.json").exists()
+
+
+def test_docs_pages(client, admin, monkeypatch):
+    import docs
+    monkeypatch.setattr(docs, "DOCS_DIR", os.path.join(HERE, "..", "..", "docs"))
+    page = client.get("/docs")
+    assert page.status_code == 200
+    assert "How VIPCON works" in page.text and "/docs/device-onboarding" in page.text and "/docs/plan-v2" in page.text
+    assert page.text.index("How VIPCON works") < page.text.index("/docs/device-onboarding")  # the overview first
+
+    sop = client.get("/docs/device-onboarding")
+    assert sop.status_code == 200 and "<table>" in sop.text and 'class="doc-toc"' in sop.text
+    assert "Content-Security-Policy" in sop.headers and "unsafe-inline" not in sop.headers["Content-Security-Policy"]
+
+    # The standalone diagram page: its own CSP, its inline script allowed by hash only.
+    d = client.get("/docs/how-vipcon-works")
+    csp = d.headers["Content-Security-Policy"]
+    assert d.status_code == 200 and "<svg" in d.text and "sha256-" in csp and "script-src 'unsafe-inline'" not in csp
+    assert "frame-ancestors 'none'" in csp
+
+    for bad in ("../config", "nope", "Plan-V2", "plan-v2.md"):
+        assert client.get(f"/docs/{bad}").status_code == 404
+    anon = TestClient(main.app)
+    assert anon.get("/docs/device-onboarding", follow_redirects=False).status_code in (302, 303, 401)

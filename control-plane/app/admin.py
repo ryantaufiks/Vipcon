@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import func
 
 import cloudflare
@@ -851,3 +851,27 @@ def device_handover_card(device_id: str, request: Request, admin=Depends(current
     public = f"https://{device.public_dns}" if device.public_dns and internet_allowed(db, device) else None
     return render(request, "handover_card.html", device=device, office=office, public=public,
                   office_qr=qr_data_uri(office) if office else None, contact=SITE_CONTACT_EMAIL)
+
+
+# ---------------------------------------------------------------- docs
+
+
+@router.get("/docs")
+def docs_index(request: Request, admin=Depends(current_admin)):
+    import docs
+
+    return render(request, "docs.html", docs=docs.list_docs())
+
+
+@router.get("/docs/{slug}")
+def docs_view(slug: str, request: Request, admin=Depends(current_admin)):
+    import docs
+
+    doc = docs.find(slug)
+    if not doc:
+        raise HTTPException(404, "No such document")
+    if doc["kind"] == "page":
+        html, csp = docs.page(slug)
+        return HTMLResponse(html, headers={"Content-Security-Policy": csp})
+    title, html, headings = docs.render_markdown(slug)
+    return render(request, "docs_view.html", doc=doc, title=title, body=html, headings=headings)

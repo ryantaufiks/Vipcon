@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_head, ico, empty with context %}
+{% block content %}
+{{ page_head('Docs', 'How VIPCON works, how a device is set up and handed over, and the design notes behind it. Kept in the repository\'s docs/ folder and updated with each release.') }}
+<div class="doc-list">
+{% for d in docs %}
+  <a class="doc-card" href="/docs/{{ d.slug }}"{% if d.kind == 'page' %} target="_blank" rel="noopener"{% endif %}>
+    <span class="doc-icon">{{ ico('file') }}</span>
+    <span class="doc-text">
+      <span class="doc-title">{{ d.title }}{% if d.kind == 'page' %} <span class="badge b-off">opens in a new tab</span>{% endif %}</span>
+      {% if d.summary %}<span class="doc-sum">{{ d.summary }}</span>{% endif %}
+      {% if d.audience %}<span class="doc-aud">{{ d.audience }}</span>{% endif %}
+    </span>
+  </a>
+{% else %}
+  {{ empty('file', 'No documents found', 'The docs/ folder is not mounted (DOCS_DIR).') }}
+{% endfor %}
+</div>
+{% endblock %}
