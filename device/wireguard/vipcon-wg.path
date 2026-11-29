@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply the Vipcon WireGuard tunnel when the agent changes it
+
+[Path]
+PathChanged=/etc/appliance/wg/apply
+
+[Install]
+WantedBy=multi-user.target

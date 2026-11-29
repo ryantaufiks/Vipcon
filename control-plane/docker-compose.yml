@@ -43,9 +43,12 @@ services:
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_HOST: ${TURN_HOST:-}
       TURN_TLS_HOST: ${TURN_TLS_HOST:-}
+      WG_ENDPOINT: ${WG_ENDPOINT:-}
+      WG_DIR: /wg
     volumes:
       - appdata:/data
       - tls:/tls:ro
+      - wg:/wg
     ports:
       - "127.0.0.1:${CP_PORT:-8100}:8000"
     mem_limit: 256m
@@ -66,8 +69,22 @@ services:
       - tls:/tls
     mem_limit: 128m
 
+  # WireGuard hub: devices with internet access keep a tunnel open to it (wg0, 10.88.0.1/16), and
+  # the TURN relay reaches their LiveKit through it. Peers come from the control plane (/wg/peers.json).
+  wg-sync:
+    build: ./wg-sync
+    restart: unless-stopped
+    network_mode: host
+    profiles: ["turn"]
+    cap_add: ["NET_ADMIN"]
+    environment:
+      WG_PORT: ${WG_PORT:-51820}
+    volumes:
+      - wg:/wg
+    mem_limit: 32m
+
   # TURN relay: audio and video for meeting guests outside the office (internet access). Host
-  # network for the relay port range; started with: docker compose --profile turn up -d turn
+  # network for the relay port range; started with: docker compose --profile turn up -d
   turn:
     image: coturn/coturn:4.19.2-alpine
     restart: unless-stopped
@@ -80,6 +97,11 @@ services:
       TURN_PRIVATE_IP: ${TURN_PRIVATE_IP:-}
       TURN_TLS_HOST: ${TURN_TLS_HOST:-}
       TURN_TLS_PORT: ${TURN_TLS_PORT:-443}
+      TURN_RELAY_IP: ${TURN_RELAY_IP:-}
+      TURN_ALLOWED_PEERS: ${TURN_ALLOWED_PEERS:-}
+    depends_on:
+      wg-sync:
+        condition: service_healthy  # wg0 (10.88.0.1) must exist before coturn binds its relay to it
     entrypoint: ["sh", "/etc/coturn/entrypoint.sh"]
     volumes:
       - ./turn/turnserver.conf:/etc/coturn/base.conf:ro
@@ -92,3 +114,4 @@ volumes:
   appdata:
   letsencrypt:
   tls:
+  wg:

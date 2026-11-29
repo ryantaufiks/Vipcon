@@ -16,7 +16,7 @@ from db import SessionLocal, engine
 from models import Base, Heartbeat, now
 import admin
 import device_api
-from services import sync_cert_wanted
+from services import sync_cert_wanted, sync_wg_peers
 from web_common import LoginRequired, render, templates
 
 log = logging.getLogger("control-plane")
@@ -30,6 +30,25 @@ def prune_heartbeats():
         db.commit()
         if deleted:
             log.info("pruned %d old heartbeats", deleted)
+    finally:
+        db.close()
+
+
+async def wireguard_loop():
+    """Keep the server's WireGuard peers in step with who has internet access (licences expire,
+    switches are turned off) without waiting for that device to call in."""
+    while True:
+        try:
+            await asyncio.to_thread(sync_peers_once)
+        except Exception:
+            log.exception("wireguard peer sync failed")
+        await asyncio.sleep(30)
+
+
+def sync_peers_once():
+    db = SessionLocal()
+    try:
+        sync_wg_peers(db)
     finally:
         db.close()
 
@@ -55,7 +74,7 @@ def migrate():
         if "internet_enabled" not in cols:
             conn.execute(text("ALTER TABLE devices ADD COLUMN internet_enabled BOOLEAN DEFAULT FALSE"))
         for name, sqltype in (("tunnel_id", "VARCHAR(64)"), ("tunnel_token_encrypted", "TEXT"),
-                              ("public_dns", "VARCHAR(255)")):
+                              ("public_dns", "VARCHAR(255)"), ("wg_public_key", "VARCHAR(64)")):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE devices ADD COLUMN {name} {sqltype}"))
 
@@ -70,8 +89,10 @@ async def lifespan(app):
     finally:
         db.close()
     task = asyncio.create_task(maintenance_loop())
+    wg_task = asyncio.create_task(wireguard_loop())
     yield
     task.cancel()
+    wg_task.cancel()
 
 
 app = FastAPI(title="Vipcon Control Plane", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

@@ -626,6 +626,36 @@ def test_internet_access_tunnel(client, admin, monkeypatch):
         agent.post = real_post
     assert open(lk).read() == text and not os.path.exists(restart)
 
+    # WireGuard: once wg-sync has made the server key and an endpoint is set, the heartbeat carries
+    # the tunnel settings; the device registers its own public key and becomes a peer.
+    import base64 as b64
+    import services
+
+    wgdir = os.path.join(TMP, "wg")
+    os.makedirs(wgdir, exist_ok=True)
+    monkeypatch.setattr(config, "WG_DIR", wgdir)
+    assert hb()["wireguard"] is None  # no endpoint configured
+    monkeypatch.setattr(config, "WG_ENDPOINT", "203.0.113.9:51820")
+    assert hb()["wireguard"] is None  # no server key yet
+    server_pub = b64.b64encode(bytes(range(32))).decode()
+    with open(os.path.join(wgdir, "server.pub"), "w") as f:
+        f.write(server_pub + "\n")
+    wg = hb()["wireguard"]
+    db = SessionLocal()
+    expected_ip = services.wg_address(db.query(Device).filter_by(device_id=dev).one())
+    db.close()
+    assert wg == {"address": expected_ip + "/32", "network": "10.88.0.0/16", "server_public_key": server_pub,
+                  "endpoint": "203.0.113.9:51820", "keepalive": 25, "peer_public_key": ""}
+    assert signed(client, agent, "/api/v1/wireguard", {"public_key": "not-a-key"}).status_code == 422
+    assert signed(client, agent, "/api/v1/wireguard", {"public_key": server_pub[:-2] + "x="}).status_code == 422
+    device_pub = b64.b64encode(bytes(range(100, 132))).decode()
+    r = signed(client, agent, "/api/v1/wireguard", {"public_key": device_pub})
+    assert r.status_code == 200 and r.json()["peer_public_key"] == device_pub
+    assert hb()["wireguard"]["peer_public_key"] == device_pub
+    with open(os.path.join(wgdir, "peers.json")) as f:
+        peers = json.load(f)["peers"]
+    assert peers == [{"device_id": dev, "public_key": device_pub, "allowed_ip": expected_ip + "/32"}]
+
     # Relay switched off: back to the installer's config.
     monkeypatch.setattr(config, "TURN_SECRET", None)
     info = hb()
@@ -635,6 +665,13 @@ def test_internet_access_tunnel(client, admin, monkeypatch):
     os.remove(restart)
     agent.update_media(info)
     assert not os.path.exists(restart)
+    # Without the relay there is no tunnel either, and the server drops the peer.
+    assert info["wireguard"] is None
+    db = SessionLocal()
+    assert services.sync_wg_peers(db) == []
+    db.close()
+    with open(os.path.join(wgdir, "peers.json")) as f:
+        assert json.load(f)["peers"] == []
 
     # A new Site ID moves the public name.
     client.post(f"/devices/{dev}", data={"csrf": admin, "connectivity_mode": "standard", "site_id": "remote2",
@@ -838,3 +875,72 @@ def test_device_backups_are_stored_as_opaque_sealed_files(client, admin, monkeyp
     r = client.delete(path, headers=one.sign("DELETE", path, b""))
     assert r.status_code == 200 and r.json()["removed"] >= 3
     assert signed_get(client, one, path).json()["versions"] == []
+
+
+def test_agent_wireguard_tunnel(tmp_path):
+    agent = load_agent("dev_wg", "secret")
+    agent.WG_DIR = str(tmp_path / "wg")
+    agent.WG_KEY_FILE, agent.WG_CONF, agent.WG_APPLY = (str(tmp_path / "wg" / n) for n in ("private.key", "wg-vipcon.conf", "apply"))
+    server_pub = "IKSV7LZXmBdYAkLdvl+RBtVPqlTOFygr+aYkaQf12B8="
+    cfg = {"address": "10.88.0.5/32", "network": "10.88.0.0/16", "server_public_key": server_pub,
+           "endpoint": "203.0.113.9:51820", "keepalive": 25, "peer_public_key": ""}
+    posted = []
+
+    def fake_post(path, payload):
+        posted.append((path, payload))
+        return type("R", (), {"status_code": 200, "text": "", "json": lambda self: dict(cfg, peer_public_key=payload["public_key"])})()
+
+    agent.post = fake_post
+    agent.update_wireguard({"wireguard": cfg})
+    private, public = agent.wg_keypair()
+    assert agent.WG_KEY_RE.match(private) and agent.WG_KEY_RE.match(public)
+    assert oct(os.stat(agent.WG_KEY_FILE).st_mode & 0o777) == "0o600"
+    assert posted == [("/api/v1/wireguard", {"public_key": public})]  # only the public key leaves
+    conf = open(agent.WG_CONF).read()
+    assert "Address = 10.88.0.5/32" in conf and f"PublicKey = {server_pub}" in conf
+    assert "Endpoint = 203.0.113.9:51820" in conf and "AllowedIPs = 10.88.0.0/16" in conf
+    assert private not in conf and agent.WG_KEY_FILE in conf  # key by path, not inline
+    assert os.path.exists(agent.WG_APPLY) and agent.media["wg"] == "10.88.0.5"
+    assert agent.wg_keypair() == (private, public)  # made once
+
+    os.remove(agent.WG_APPLY)
+    agent.update_wireguard({"wireguard": dict(cfg, peer_public_key=public)})  # registered, unchanged
+    assert len(posted) == 1 and not os.path.exists(agent.WG_APPLY)
+
+    bad = dict(cfg, endpoint="evil\nPostUp = rm -rf /:1")
+    agent.update_wireguard({"wireguard": bad})  # never written into the config
+    assert "evil" not in open(agent.WG_CONF).read()
+    assert os.path.exists(agent.WG_APPLY) and open(agent.WG_CONF).read() == ""  # treated as off
+    assert agent.media["wg"] is None
+
+    # /proc/net/udp: is LiveKit listening on the tunnel address?
+    proc = tmp_path / "udp"
+    proc.write_text("  sl  local_address rem_address   st\n"
+                    "  12: 0500580A:1ECA 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 1 2\n")
+    agent.PROC_NET_UDP = str(proc)
+    assert agent.udp_bound("10.88.0.5", 7882) and not agent.udp_bound("10.88.0.6", 7882)
+
+
+def test_agent_media_uses_lan_node_ip_with_wireguard(tmp_path, monkeypatch):
+    agent = load_agent("dev_wg2", "secret")
+    lk, restart = tmp_path / "livekit.yaml", tmp_path / "livekit.restart"
+    lk.write_text("port: 7880\nrtc:\n  tcp_port: 7881\n  udp_port: 7882\n  node_ip: 192.168.5.5\n")
+    (tmp_path / "lan_ip").write_text("192.168.5.5")
+    agent.LIVEKIT_YAML, agent.LIVEKIT_RESTART, agent.LAN_IP_FILE = str(lk), str(restart), str(tmp_path / "lan_ip")
+    turn = {"servers": [{"host": "turn.example.test", "port": 3478, "protocol": "udp"}], "secret": "a1" * 16, "ttl": 600}
+    agent.media.update(turn=turn, turn_sha="x", wg="10.88.0.5")
+    agent.livekit_busy = lambda: False
+    agent.stun_public_ipv4 = lambda: (_ for _ in ()).throw(AssertionError("no STUN with WireGuard"))
+    bound = {"v": False}
+    agent.udp_bound = lambda ip, port: bound["v"]
+    monkeypatch.setattr(agent.os.path, "exists", lambda p: True if p.startswith("/sys/class/net/") else os.path.lexists(p))
+    agent.update_media({"turn_sha256": "x"})
+    text = lk.read_text()
+    assert "node_ip: 192.168.5.5" in text and "advertise_internal_ip: true" in text and restart.exists()
+    restart.unlink()
+    agent.update_media({"turn_sha256": "x"})  # still not on the tunnel: no second restart within 10 min
+    assert not restart.exists()
+    bound["v"] = True
+    agent.media["wg_restart_at"] = 0
+    agent.update_media({"turn_sha256": "x"})  # on the tunnel and unchanged: nothing to do
+    assert not restart.exists()
