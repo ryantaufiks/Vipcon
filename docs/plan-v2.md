@@ -85,7 +85,7 @@ CGNAT, firewall yang hanya mengizinkan koneksi keluar, dan IP yang berubah tidak
 
 ## 5. Fase
 
-### Fase 0 — Siap diserahkan sekali pasang (sedang berjalan; sisa SOP dan pemulihan admin)
+### Fase 0 — Siap diserahkan sekali pasang (selesai)
 
 Branch `feat/fase0` (pekerjaan `feat/handover-ready`, disusun ulang di atas `main`).
 
@@ -96,8 +96,12 @@ Branch `feat/fase0` (pekerjaan `feat/handover-ready`, disusun ulang di atas `mai
       membuat firewall sendiri (namanya bentrok dengan firewall Fase 2), self-test memeriksa firewall,
       netcheck, WireGuard, dan health summary. Di Pi uji: 43 PASS, 0 WARN, 0 FAIL.
 - [x] **Update OTA bertanda tangan** (lihat "Hasil OTA" di bawah)
-- [ ] Sesuaikan dengan pemulihan admin yang sudah ada (PR #12, #14)
-- [ ] SOP onboarding dan kartu serah terima
+- [x] Sesuaikan dengan pemulihan admin yang sudah ada (PR #12, #14): handover tidak menyentuh kode
+      reset layar; catatan serah terima dan kartu menjelaskan jalur pemulihan (Recovery Kit, admin
+      kedua, layar device) tanpa reset dari vendor; `factory-reset.sh` kini juga menghapus kunci
+      WireGuard, status, update yang tertunda, dan catatan serah terima.
+- [x] SOP onboarding (`docs/device-onboarding.md`, ditulis ulang untuk alur baru) dan **kartu serah
+      terima** yang bisa dicetak dari console (Device → Handover card, A5, tanpa rahasia)
 
 **Selesai bila:** device baru dari kartu SD kosong sampai PASS dengan satu perintah, dan satu
 rilis bisa sampai ke device tanpa SSH, termasuk rollback saat gagal.
@@ -422,7 +426,7 @@ dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skena
 
 | Fase | Perkiraan |
 |---|---|
-| 0. Sekali pasang + OTA | 1–2 minggu (**OTA selesai**; sisa SOP dan pemulihan admin) |
+| 0. Sekali pasang + OTA | 1–2 minggu (**selesai**) |
 | 1. WireGuard | 1–2 minggu (**berjalan di produksi**; sisa uji jaringan sulit) |
 | 2. Hardening jaringan | 2–3 hari (**berjalan di produksi**; sisa Caddy dan selftest) |
 | 3. Monitoring | 1–2 minggu (**berjalan di produksi**; sisa notifikasi) |

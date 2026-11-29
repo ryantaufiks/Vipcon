@@ -1073,6 +1073,10 @@ def test_over_the_air_releases(client, admin, monkeypatch, tmp_path):
     device_id = payload["device_id"]
     agent = load_agent(device_id, payload["device_secret"])
 
+    card = client.get(f"/devices/{device_id}/card")
+    assert card.status_code == 200 and "Recovery Kit" in card.text and device_id in card.text
+    assert payload["claim_code"] not in card.text and payload["device_secret"] not in card.text  # no secrets on paper
+
     # Not rolled out yet: nothing offered, nothing downloadable.
     assert signed(client, agent, "/api/v1/heartbeat", {"app_version": "1.1.0"}).json()["release"] is None
     assert signed_get(client, agent, "/api/v1/release/1.2.0").status_code == 404

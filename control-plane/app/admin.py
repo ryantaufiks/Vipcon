@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from sqlalchemy import func
 
 import cloudflare
-from config import COOKIE_SECURE, RELEASE_MAX_BYTES, SESSION_HOURS
+from config import COOKIE_SECURE, RELEASE_MAX_BYTES, SESSION_HOURS, SITE_CONTACT_EMAIL
 from db import get_db
 from models import (
     CONNECTIVITY_MODES,
@@ -29,6 +29,7 @@ from models import (
 )
 from security import SESSION_COOKIE, create_session, hash_password, sha256_hex, verify_password, verify_totp
 from services import (
+    qr_data_uri,
     ReleaseError,
     add_release,
     delete_release,
@@ -838,3 +839,15 @@ async def device_release_pin(device_id: str, request: Request, admin=Depends(cur
     db.commit()
     return redirect(f"/devices/{device.device_id}",
                     f"This device will install {release.version}." if release else "This device follows the rollout again.")
+
+
+@router.get("/devices/{device_id}/card")
+def device_handover_card(device_id: str, request: Request, admin=Depends(current_admin), db=Depends(get_db)):
+    """A printable card that goes in the box: how the client connects, activates and recovers the
+    device. It holds no secrets (the activation code is only on the device's screen and label)."""
+    device = find_device(db, device_id)
+    fqdn = device_fqdn(device)
+    office = f"https://{fqdn}/admin" if fqdn else None
+    public = f"https://{device.public_dns}" if device.public_dns and internet_allowed(db, device) else None
+    return render(request, "handover_card.html", device=device, office=office, public=public,
+                  office_qr=qr_data_uri(office) if office else None, contact=SITE_CONTACT_EMAIL)

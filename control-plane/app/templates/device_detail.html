@@ -126,6 +126,7 @@
       {{ csrf_field() }}<button>{{ ico('qr') }}New claim QR</button>
     </form>
     <a class="button" href="/contracts/new?device_id={{ device.id }}{% if device.client_id %}&client_id={{ device.client_id }}{% endif %}">{{ ico('plus') }}New contract</a>
+    <a class="button" href="/devices/{{ device.device_id }}/card">{{ ico('print') }}Handover card</a>
     {% endif %}
   </div>
 </div>

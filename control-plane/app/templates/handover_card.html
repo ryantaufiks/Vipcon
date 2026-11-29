@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% from "_macros.html" import ico with context %}
+{% block content %}
+<div class="no-print page-head">
+  <div>
+    <a class="crumb" href="/devices/{{ device.device_id }}">{{ ico('back') }}{{ device.device_id }}</a>
+    <h1>Handover card</h1>
+    <p class="page-sub">Print it and put it in the box with the device. It holds no secrets: the activation code is only on the device's screen and its label.</p>
+  </div>
+  <div class="page-actions"><button class="primary" data-print>{{ ico('print') }}Print</button></div>
+</div>
+
+<article class="hcard">
+  <header class="hcard-head">
+    <img src="{{ asset('img/vipcon-logo-dark.png') }}" alt="VIPCON">
+    <div>
+      <div class="hcard-org">{{ device.client.name if device.client else 'Your organisation' }}</div>
+      <div class="hcard-id">{{ device.label or 'VIPCON device' }} · <span class="mono">{{ device.device_id }}</span></div>
+    </div>
+  </header>
+
+  <section>
+    <h3><span>1</span>Connect</h3>
+    <p><b>Ethernet:</b> plug in the network cable and power; the device connects by itself.</p>
+    <p><b>Wi-Fi:</b> power it on and wait about 90 seconds. The screen shows a Wi-Fi QR code: scan it with a phone, then choose the office Wi-Fi and enter its password.</p>
+  </section>
+
+  <section>
+    <h3><span>2</span>Activate</h3>
+    <p>On a phone on the <b>same network</b>, touch the device's screen and scan the activation QR code. Create the <b>Client Admin</b> account (it can be made only once).</p>
+    <p class="hcard-key">Then save the <b>Recovery Kit</b>: 8 one-time codes shown once. Keep them somewhere safe, away from the device.</p>
+  </section>
+
+  <section class="hcard-split">
+    <div>
+      <h3><span>3</span>Meet</h3>
+      {% if office %}<p>Sign in on the office network:<br><span class="mono">{{ office }}</span></p>{% endif %}
+      {% if public %}<p>Guests outside the office join with meeting links on <span class="mono">{{ public }}</span>.</p>
+      {% else %}<p>Meeting links work on the office network.</p>{% endif %}
+      <p>People in the room touch the screen and scan its QR code to join from their browser.</p>
+    </div>
+    {% if office_qr %}<img class="hcard-qr" src="{{ office_qr }}" alt="QR code for the console">{% endif %}
+  </section>
+
+  <section>
+    <h3><span>!</span>If the admin password is forgotten</h3>
+    <p>Nobody outside your building can reset it, not even VIPCON. On the sign-in page choose <b>Forgot password</b> and use a Recovery Kit code, ask another Client Admin, or at the device hold the screen for 8 seconds and enter the code it shows.</p>
+  </section>
+
+  <footer class="hcard-foot">
+    <span>Updates install automatically at night, only when no meeting is running.</span>
+    <span>Support{% if contact %}: {{ contact }}{% endif %} · quote <span class="mono">{{ device.device_id }}</span></span>
+  </footer>
+</article>
+{% endblock %}

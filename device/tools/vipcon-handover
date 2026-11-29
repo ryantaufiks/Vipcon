@@ -60,9 +60,11 @@ echo "  $keys authorized key(s); password login off; port 22 closed on the offic
 
 step "Installation leftovers"
 for home in /root /home/*; do
-    for d in vipcon-deploy vipcon-appliance; do
+    for d in vipcon-deploy vipcon-appliance vipcon-device; do
         [ -e "$home/$d" ] && rm -rf "${home:?}/$d" && echo "  removed $home/$d"
     done
+    # Release bundles copied in for setup (the installed one is kept under /var/lib/vipcon).
+    find "$home" -maxdepth 1 -type f -name 'vipcon-device-*.tar.gz*' -exec rm -f {} \; -exec echo "  removed {}" \; 2>/dev/null || true
     find "$home" -maxdepth 3 -name 'device.json' -type f -exec shred -u {} \; -exec echo "  shredded {}" \; 2>/dev/null || true
     # The Tailscale auth key used by setup-pi.sh (single-use, but still a secret).
     find "$home" -maxdepth 2 -type f \( -name 'ts.key' -o -name 'tailscale*.key' -o -name '*.authkey' \) \
@@ -87,8 +89,13 @@ step "Handover record"
     pub=$(cat /etc/appliance/public_fqdn 2>/dev/null || true)
     echo "Public link:   ${pub:+https://$pub (meeting links)}${pub:-off}"
     echo "Tailscale:     $TS_NAME ($TS_IP)"
+    echo "Updates:       signed releases over the air (console > Releases); USB: vipcon-update --from"
+    echo "Admin recovery (no vendor reset, by design):"
+    echo "               Recovery Kit codes (shown once at activation, renewable in Security),"
+    echo "               a second Client Admin, or the device screen (hold 8 s for a reset code)."
     echo "Locked by:     ${SUDO_USER:-root}"
 } | tee /etc/appliance/handover.txt
 chmod 644 /etc/appliance/handover.txt
 echo
-echo "Ready. Power off (sudo poweroff), pack the device and hand it over with the client card."
+echo "Ready. Power off (sudo poweroff), pack the device and hand it over with the handover card"
+echo "(console > the device > Handover card)."
