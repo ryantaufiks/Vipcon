@@ -1,4 +1,5 @@
 from datetime import date
+import hashlib
 import hmac
 import os
 from urllib.parse import quote, unquote
@@ -35,6 +36,25 @@ def fmt_money(value):
 templates.env.filters["dt"] = fmt_dt
 templates.env.filters["money"] = fmt_money
 templates.env.globals["ROOT_DOMAIN"] = ROOT_DOMAIN
+
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+_asset_versions = {}
+
+
+def asset(path):
+    """/static/<path>?v=<content hash>: a new URL whenever the file changes, so Cloudflare's and the
+    browser's cached copies (max-age 4 h) are never served with a newer page."""
+    if path not in _asset_versions:
+        try:
+            with open(os.path.join(STATIC_DIR, path), "rb") as f:
+                _asset_versions[path] = hashlib.sha256(f.read()).hexdigest()[:12]
+        except OSError:
+            _asset_versions[path] = ""
+    v = _asset_versions[path]
+    return f"/static/{path}?v={v}" if v else f"/static/{path}"
+
+
+templates.env.globals["asset"] = asset
 templates.env.globals["CURRENCY"] = env("CURRENCY", "SGD")
 
 

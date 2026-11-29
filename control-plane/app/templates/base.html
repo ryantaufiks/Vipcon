@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>{% block title %}VIPCON Control{% endblock %}</title>
-  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="{{ asset('img/favicon.svg') }}" type="image/svg+xml">
   <link rel="preload" href="/static/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
-  <script src="/static/theme.js"></script>
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/app.js" defer></script>
+  <script src="{{ asset('theme.js') }}"></script>
+  <link rel="stylesheet" href="{{ asset('style.css') }}">
+  <script src="{{ asset('app.js') }}" defer></script>
 </head>
 <body>
 {% macro _ico(name) -%}
@@ -29,7 +29,7 @@
 {%- endif %}</svg>
 {%- endmacro %}
 {% macro _brand(cls='') -%}
-<span class="logo {{ cls }}"><img class="logo-on-dark" src="/static/img/vipcon-logo-light.png" alt="VIPCON"><img class="logo-on-light" src="/static/img/vipcon-logo-dark.png" alt="VIPCON"></span>
+<span class="logo {{ cls }}"><img class="logo-on-dark" src="{{ asset('img/vipcon-logo-light.png') }}" alt="VIPCON"><img class="logo-on-light" src="{{ asset('img/vipcon-logo-dark.png') }}" alt="VIPCON"></span>
 {%- endmacro %}
 {% macro _theme_button() -%}
 <button type="button" class="btn-icon theme-toggle" data-theme-toggle aria-label="Switch theme" title="Switch theme">
