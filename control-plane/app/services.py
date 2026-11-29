@@ -607,7 +607,7 @@ def device_alerts(db, device, hb, online, wg_age=None, wg_expected=False):
         if hb.tunnel_ok is False and internet_allowed(db, device):
             add("bad", "Internet tunnel down")
         if hb.participants_poor:
-            add("warn", f"{hb.participants_poor} participant(s) with a poor connection")
+            add("warn", f"{hb.participants_poor} on a poor connection")
         elif hb.loss_max_pct is not None and hb.loss_max_pct >= LOSS_WARN:
             add("warn", f"Packet loss up to {hb.loss_max_pct:.0f}%")
     if wg_expected and (wg_age is None or wg_age > WG_STALE):

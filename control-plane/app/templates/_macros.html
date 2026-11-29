@@ -17,33 +17,32 @@
 {%- endmacro %}
 
 {% macro device_table(rows, show_client=True) %}
-<table>
+<div class="table-wrap">
+<table class="devices">
   <thead><tr>
-    <th></th><th>Device</th>{% if show_client %}<th>Client</th>{% endif %}<th>Plan</th><th>Mode</th>
-    <th>Status</th><th>Licence</th><th>Health</th><th>In meetings</th><th>Last seen</th><th>Version</th><th>Temp</th><th>Disk</th>
+    <th></th><th>Device</th>{% if show_client %}<th>Client</th>{% endif %}<th>Plan</th>
+    <th>Status</th><th>Health</th><th>In meetings</th><th>Temp · Disk</th><th>Last seen</th>
   </tr></thead>
   <tbody>
   {% for r in rows %}{% set d = r.device %}
     <tr>
-      <td>{{ online_dot(r.online) }}</td>
-      <td><a href="/devices/{{ d.device_id }}" class="mono">{{ d.device_id }}</a>{% if d.label %}<div class="muted">{{ d.label }}</div>{% endif %}</td>
-      {% if show_client %}<td>{% if d.client %}<a href="/clients/{{ d.client.id }}">{{ d.client.name }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
-      <td>{{ d.plan.name if d.plan else '—' }}</td>
-      <td>{{ d.connectivity_mode }}</td>
-      <td>{{ status_badge(d.status) }}</td>
-      <td>{{ license_badge(r.license) }}</td>
+      <td class="dot-cell">{{ online_dot(r.online) }}</td>
+      <td class="nowrap"><a href="/devices/{{ d.device_id }}" class="mono">{{ d.device_id }}</a>{% if d.label %}<div class="muted small">{{ d.label }}</div>{% endif %}</td>
+      {% if show_client %}<td class="nowrap">{% if d.client %}<a href="/clients/{{ d.client.id }}">{{ d.client.name }}</a>{% else %}<span class="muted">Inventory</span>{% endif %}</td>{% endif %}
+      <td class="nowrap">{{ d.plan.name if d.plan else '—' }}<div class="muted small">{{ d.connectivity_mode }}</div></td>
+      <td><div class="stack">{{ status_badge(d.status) }}{{ license_badge(r.license) }}</div></td>
       <td>{{ alert_list(r.alerts, compact=True) }}</td>
-      <td>{% if r.online and r.hb and r.hb.participants is not none %}{{ r.hb.participants }}{% if r.hb.meetings_active %} <span class="muted small">in {{ r.hb.meetings_active }}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
-      <td>{{ d.last_seen_at|dt }}</td>
-      <td>{{ r.hb.app_version if r.hb and r.hb.app_version else '—' }}</td>
-      <td>{% if r.hb and r.hb.cpu_temp is not none %}<span class="{{ 'warn' if r.hb.cpu_temp >= 75 }}">{{ '%.0f'|format(r.hb.cpu_temp) }}°C</span>{% else %}—{% endif %}</td>
-      <td>{% if r.hb and r.hb.disk_pct is not none %}<span class="{{ 'warn' if r.hb.disk_pct >= 85 }}">{{ '%.0f'|format(r.hb.disk_pct) }}%</span>{% else %}—{% endif %}</td>
+      <td class="nowrap">{% if r.online and r.hb and r.hb.participants is not none %}<b>{{ r.hb.participants }}</b>{% if r.hb.meetings_active %} <span class="muted small">in {{ r.hb.meetings_active }}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="nowrap">{% if r.hb and r.hb.cpu_temp is not none %}<span class="{{ 'warn' if r.hb.cpu_temp >= 75 }}">{{ '%.0f'|format(r.hb.cpu_temp) }}°C</span>{% else %}—{% endif %}
+        <span class="muted">·</span> {% if r.hb and r.hb.disk_pct is not none %}<span class="{{ 'warn' if r.hb.disk_pct >= 85 }}">{{ '%.0f'|format(r.hb.disk_pct) }}%</span>{% else %}—{% endif %}</td>
+      <td class="nowrap muted small">{{ d.last_seen_at|dt }}{% if r.hb and r.hb.app_version %}<div>v{{ r.hb.app_version }}</div>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="13" class="empty">No devices yet.</td></tr>
+    <tr><td colspan="9" class="empty">No devices yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endmacro %}
 
 {% macro logo_form(logo, client_id=None) %}

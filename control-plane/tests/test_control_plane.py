@@ -967,7 +967,7 @@ def test_fleet_health_from_heartbeats(client, admin, monkeypatch, tmp_path):
     assert hb.throttled == "under-voltage,script"
     device = db.query(Device).filter_by(device_id=device_id).one()
     alerts = [a["text"] for a in services.device_alerts(db, device, hb, True)]
-    assert alerts[0] == "Hot: 81°C" and "Throttled: under-voltage, script" in alerts and "2 participant(s) with a poor connection" in alerts
+    assert alerts[0] == "Hot: 81°C" and "Throttled: under-voltage, script" in alerts and "2 on a poor connection" in alerts
     assert services.device_alerts(db, device, hb, False) == [{"level": "bad", "text": "Offline"}]
 
     # WireGuard handshake age comes from wg-sync's status file, by the device's public key.
@@ -986,9 +986,9 @@ def test_fleet_health_from_heartbeats(client, admin, monkeypatch, tmp_path):
     signed(client, agent, "/api/v1/heartbeat", {"cpu_temp": 60, "health": {"participants": 3, "participants_poor": 1,
                                                                              "loss_max_pct": 1.0}})
     page = client.get("/").text
-    assert "Needs attention" in page and "1 participant(s) with a poor connection" in page and "people in meetings" in page
+    assert "Needs attention" in page and "1 on a poor connection" in page and "people in meetings" in page
     signed(client, agent, "/api/v1/heartbeat", {"cpu_temp": 60, "health": {"participants": 3, "loss_max_pct": 1.0}})
-    assert "1 participant(s) with a poor connection" not in client.get("/").text  # recovered
+    assert "1 on a poor connection" not in client.get("/").text  # recovered
     detail = client.get(f"/devices/{device_id}").text
     assert "Health" in detail and "<polyline" in detail and "Ana" not in detail and "secret-room" not in detail
 
@@ -1017,3 +1017,16 @@ def test_agent_health_summary_and_status_file(tmp_path, monkeypatch):
     agent.write_status()  # no answer from the control plane: the last known age stays, with its time
     st2 = json.loads((tmp_path / "status.json").read_text())
     assert st2["wireguard"]["handshake_age"] == 12 and st2["wireguard"]["reported_at"] == st["wireguard"]["reported_at"]
+
+
+def test_every_console_page_renders(client, admin):
+    """The console layout (sidebar, theme, logo) on every page, including ones whose context has names
+    like `logo` that the layout must not shadow."""
+    pages = ["/", "/devices", "/devices/new", "/clients", "/clients/new", "/contracts", "/contracts/new",
+             "/plans", "/plans/new", "/branding", "/audit", "/account"]
+    for path in pages:
+        r = client.get(path)
+        assert r.status_code == 200, (path, r.text[-500:])
+        assert 'class="sidebar' in r.text and "/static/theme.js" in r.text, path
+    assert client.get("/static/fonts/inter-latin-wght.woff2").status_code == 200
+    assert client.get("/static/img/vipcon-logo-light.png").status_code == 200

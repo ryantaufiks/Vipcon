@@ -1,36 +1,97 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>{% block title %}Vipcon Control{% endblock %}</title>
+  <title>{% block title %}VIPCON Control{% endblock %}</title>
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/static/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
+{% macro _ico(name) -%}
+<svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{%- if name == 'overview' %}<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>
+{%- elif name == 'devices' %}<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+{%- elif name == 'clients' %}<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>
+{%- elif name == 'contracts' %}<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>
+{%- elif name == 'plans' %}<path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>
+{%- elif name == 'branding' %}<circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2C19.6 16.38 22 13.97 22 11c0-4.97-4.5-9-10-9Z"/>
+{%- elif name == 'audit' %}<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>
+{%- elif name == 'account' %}<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>
+{%- elif name == 'logout' %}<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>
+{%- elif name == 'sun' %}<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+{%- elif name == 'moon' %}<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+{%- elif name == 'menu' %}<path d="M4 6h16M4 12h16M4 18h16"/>
+{%- endif %}</svg>
+{%- endmacro %}
+{% macro _brand(cls='') -%}
+<span class="logo {{ cls }}"><img class="logo-on-dark" src="/static/img/vipcon-logo-light.png" alt="VIPCON"><img class="logo-on-light" src="/static/img/vipcon-logo-dark.png" alt="VIPCON"></span>
+{%- endmacro %}
+{% macro _theme_button() -%}
+<button type="button" class="btn-icon theme-toggle" data-theme-toggle aria-label="Switch theme" title="Switch theme">
+  <span class="when-dark">{{ _ico('sun') }}</span><span class="when-light">{{ _ico('moon') }}</span>
+</button>
+{%- endmacro %}
+
 {% if admin %}
-<header class="topbar no-print">
-  <a class="brand" href="/">Vipcon <span>Control</span></a>
-  <nav>
-    <a href="/" class="{{ 'on' if request.url.path == '/' }}">Overview</a>
-    <a href="/devices" class="{{ 'on' if request.url.path.startswith('/devices') }}">Devices</a>
-    <a href="/clients" class="{{ 'on' if request.url.path.startswith('/clients') }}">Clients</a>
-    <a href="/contracts" class="{{ 'on' if request.url.path.startswith('/contracts') }}">Contracts</a>
-    <a href="/plans" class="{{ 'on' if request.url.path.startswith('/plans') }}">Plans</a>
-    <a href="/branding" class="{{ 'on' if request.url.path.startswith('/branding') }}">Branding</a>
-    <a href="/audit" class="{{ 'on' if request.url.path.startswith('/audit') }}">Audit</a>
-  </nav>
-  <div class="who">
-    <a href="/account">{{ admin.email }}</a>
-    <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link">Sign out</button></form>
+{% set _path = request.url.path %}
+{% set _nav = [
+  ('/', 'Overview', 'overview', _path == '/'),
+  ('/devices', 'Devices', 'devices', _path.startswith('/devices')),
+  ('/clients', 'Clients', 'clients', _path.startswith('/clients')),
+  ('/contracts', 'Contracts', 'contracts', _path.startswith('/contracts')),
+  ('/plans', 'Plans', 'plans', _path.startswith('/plans')),
+  ('/branding', 'Branding', 'branding', _path.startswith('/branding')),
+  ('/audit', 'Audit log', 'audit', _path.startswith('/audit')),
+] %}
+<div class="shell">
+  <input type="checkbox" id="nav-open" class="nav-toggle" aria-hidden="true">
+  <aside class="sidebar no-print">
+    <a class="sidebar-brand" href="/">{{ _brand() }}<span class="sidebar-sub">Control</span></a>
+    <div class="nav-label">Fleet</div>
+    {% for href, label, ic, on in _nav[:3] %}<a class="nav-item" href="{{ href }}"{% if on %} aria-current="page"{% endif %}>{{ _ico(ic) }}{{ label }}</a>{% endfor %}
+    <div class="nav-label">Business</div>
+    {% for href, label, ic, on in _nav[3:5] %}<a class="nav-item" href="{{ href }}"{% if on %} aria-current="page"{% endif %}>{{ _ico(ic) }}{{ label }}</a>{% endfor %}
+    <div class="nav-label">Settings</div>
+    {% for href, label, ic, on in _nav[5:] %}<a class="nav-item" href="{{ href }}"{% if on %} aria-current="page"{% endif %}>{{ _ico(ic) }}{{ label }}</a>{% endfor %}
+    <div class="sidebar-spacer"></div>
+    <div class="user-card">
+      <span class="avatar">{{ admin.email[:2]|upper }}</span>
+      <a class="user-meta" href="/account"{% if _path.startswith('/account') %} aria-current="page"{% endif %}>
+        <span class="user-name" title="{{ admin.email }}">{{ admin.email }}</span>
+        <span class="user-role">Superadmin</span>
+      </a>
+      {{ _theme_button() }}
+      <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn-icon" aria-label="Sign out" title="Sign out">{{ _ico('logout') }}</button></form>
+    </div>
+  </aside>
+  <label for="nav-open" class="sidebar-scrim no-print" aria-hidden="true"></label>
+  <div class="main">
+    <div class="mobile-bar no-print">
+      <label for="nav-open" class="btn-icon" aria-label="Open menu">{{ _ico('menu') }}</label>
+      <a href="/">{{ _brand() }}</a>
+      {{ _theme_button() }}
+    </div>
+    <main class="{% block main_class %}page{% endblock %}">
+      {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+      {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
   </div>
-</header>
+</div>
+{% else %}
+<div class="public">
+  <div class="public-top no-print">{{ _brand('logo-lg') }}{{ _theme_button() }}</div>
+  <main class="{{ self.main_class() }}">
+    {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+    {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+    {{ self.content() }}
+  </main>
+</div>
 {% endif %}
-<main class="{% block main_class %}page{% endblock %}">
-  {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
-  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
-  {% block content %}{% endblock %}
-</main>
 </body>
 </html>
