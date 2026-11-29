@@ -110,6 +110,9 @@ rilis bisa sampai ke device tanpa SSH, termasuk rollback saat gagal.
   dengan daftar device di database (`wg syncconf`, tanpa memutus peer lain).
 - coturn: `allowed-peer-ip=10.88.0.0-10.88.255.255` (sekarang 10.0.0.0/8 ditolak; aturan izin
   lebih spesifik), sehingga relay hanya bisa meneruskan ke device lewat terowongan.
+- coturn: **`relay-ip=10.88.0.1`** dengan `external-ip=43.134.177.211/10.88.0.1`. Socket relay
+  harus berada di jaringan WireGuard, supaya paket relay → Pi **dan** Pi → relay sama-sama lewat
+  terowongan (lihat "Jalur balik" di bawah). Browser tetap melihat alamat relay publik.
 
 **Control plane**
 - Kolom device: `wg_pubkey`, `wg_ip` (dialokasikan dari 10.88.0.0/16, tidak pernah dipakai ulang).
@@ -122,27 +125,71 @@ rilis bisa sampai ke device tanpa SSH, termasuk rollback saat gagal.
   `PersistentKeepalive = 25`.
 - Agent: buat key sekali, daftarkan, tulis config; host yang menyalakan interface (pola yang sama
   dengan `vipcon-livekit-restart.path`).
-- LiveKit tetap `node_ip` = IP LAN; kandidat `10.88.x.y` muncul dari interface `wg-vipcon`
-  (`advertise_internal_ip`). Setelah terbukti, alur STUN dan `node_ip` publik di agent dihapus,
+- LiveKit: `node_ip` = IP LAN **dan `advertise_internal_ip: true`** (wajib). Dengan `node_ip`
+  terisi dan opsi ini `false`, LiveKit *mengganti* semua kandidat host dengan `node_ip`, sehingga
+  `10.88.x.y` hilang. Dengan `true`, kandidat *ditambahkan*: IP LAN untuk peserta di gedung,
+  `10.88.x.y` untuk relay. Setelah terbukti, alur STUN dan `node_ip` publik di agent dihapus,
   sehingga tidak ada lagi restart LiveKit karena perubahan IP.
+- LiveKit hanya membuka socket UDP 7882 per interface **saat start** (teruji pada v1.13.11):
+  `wg-vipcon` harus sudah ada sebelum `appliance.service` (lihat di atas). `vipcon-selftest`
+  memeriksa bahwa 7882 terikat ke IP `10.88.x.y`.
+- Media LAN hanya lewat IPv4: IPv6 dikecualikan di `rtc.ips` LiveKit (lihat Fase 2).
 - Tanpa internet: terowongan diam, rapat di LAN tetap jalan (sudah begitu sekarang).
+
+**Jalur balik (penyebab audio/video satu arah bila salah)**
+
+```
+tamu ──TURN──▶ coturn [relay 10.88.0.1:p] ──wg0──▶ Pi 10.88.x.y:7882   (cek ICE dari tamu)
+tamu ◀─TURN─── coturn [relay 10.88.0.1:p] ◀─wg0── Pi 10.88.x.y:7882   (jawaban Pi: rute 10.88/16)
+```
+
+- Pi menerima cek ICE dari `10.88.0.1:p` (kandidat peer-reflexive) dan menjawab ke alamat itu;
+  rute `10.88.0.0/16` di `wg-vipcon` membawanya lewat terowongan. Tidak perlu policy routing di Pi.
+- Cek ICE yang Pi kirim ke alamat relay *publik* gagal (keluar lewat router kantor dengan alamat
+  sumber `10.88.x.y`). Itu wajar: satu arah ICE yang berhasil sudah cukup untuk pasangan kandidat.
+- Yang **salah**: coturn me-relay dari IP privat server (`10.3.0.15`, seperti sekarang). Jawaban Pi
+  ke `10.3.0.15` tidak punya rute lewat terowongan, dan AllowedIPs di kedua sisi menolaknya.
+
+**Migrasi**: satu coturn tidak bisa me-relay rapi ke device lama (IP publik kantor, relay dari
+`10.3.0.15`) dan device baru (WireGuard, relay dari `10.88.0.1`) sekaligus. Pilihan: pindahkan semua
+device dalam satu jendela perawatan, atau sementara jalankan instance coturn kedua (port lain)
+khusus jalur WireGuard, lalu control plane mengirim alamat relay yang sesuai per device.
+
+**Prototipe dulu** (sebelum membangun `wg-sync` dan endpoint): WireGuard manual antara server dan
+satu Pi uji, coturn kedua dengan `relay-ip=10.88.0.1`, satu tamu dari data seluler. Lulus bila
+audio dan video berjalan **dua arah** dan `chrome://webrtc-internals` menunjukkan pasangan
+kandidat relay ↔ `10.88.x.y`.
 
 **Uji:** tamu dari data seluler dengan Pi di belakang CGNAT (hotspot HP), IP kantor diganti di
 tengah hari, dan jaringan yang hanya membuka 443.
 
-**Selesai bila:** tamu luar mendapat media di ketiga kondisi itu tanpa restart LiveKit.
+**Selesai bila:** tamu luar mendapat media **dua arah** di ketiga kondisi itu tanpa restart
+LiveKit, dan peserta di gedung tetap memakai jalur LAN langsung (bukan relay).
 
 ### Fase 2 — Hardening jaringan device
 
 - `sysctl` (`/etc/sysctl.d/90-vipcon-net.conf`): `net.core.rmem_max` dan `wmem_max` 5 MB,
   `rmem_default` 1 MB; peringatan LiveKit hilang.
-- Firewall nftables **statis** milik VIPCON (tabel sendiri, aturan Docker tidak disentuh): dari
-  LAN hanya 80, 443, 7881/tcp, 7882/udp; 22 hanya lewat Tailscale; masuk dari `wg-vipcon` hanya
-  7882/udp dan 7881/tcp; sisanya ditolak.
+- Firewall nftables **statis** milik VIPCON (tabel sendiri, aturan Docker tidak disentuh):
+
+  | Port | LAN (`eth0`, `wlan0`) | `wg-vipcon` | `tailscale0` | Lainnya / IPv6 global |
+  |---|---|---|---|---|
+  | 80, 443/tcp, 443/udp | izinkan | tolak | tolak | tolak |
+  | 7882/udp, 7881/tcp | izinkan (IPv4) | izinkan | tolak | **tolak** |
+  | 22/tcp | tolak | tolak | izinkan | tolak |
+  | 51820/udp (balasan WireGuard) | lewat aturan koneksi *established* | — | — | — |
+
+  Aturan memakai nama interface (`iifname`), bukan alamat, supaya tetap benar saat IP berubah.
+  Lalu lintas keluar dan koneksi *established/related* selalu diizinkan.
+- **Temuan saat ini:** LiveKit di Pi juga mendengarkan 7882/udp di **alamat IPv6 global** dan di IP
+  Tailscale. Bila router kantor meneruskan IPv6 masuk, port media terjangkau langsung dari
+  internet. Perbaikan: kecualikan IPv6 di `rtc.ips` LiveKit (media LAN cukup IPv4) dan tolak di
+  firewall seperti tabel di atas.
 - Batas laju join dan passcode di Caddy untuk jalur publik (melengkapi batas di app).
 
-**Selesai bila:** `vipcon-selftest` memeriksa buffer dan firewall, dan pemindaian dari LAN hanya
-melihat port di atas.
+**Selesai bila:** `vipcon-selftest` memeriksa buffer, firewall dan alamat yang diikat LiveKit;
+pemindaian dari LAN hanya melihat port di tabel; 7882 tidak terikat ke IPv6 global atau
+`tailscale0`.
 
 ### Fase 3 — Monitoring dan kesehatan
 
@@ -206,6 +253,8 @@ dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skena
 | Satu server relay = satu titik gagal untuk tamu luar | Rapat di LAN tidak terdampak; Fase 3 memberi peringatan; relay kedua di region lain bila jumlah klien bertambah (konfigurasi, bukan kode) |
 | Kuota traffic server | Metering relay per device di Fase 3; batas per plan |
 | Update OTA gagal di lokasi klien | Rollback otomatis + health-check; paket bertanda tangan; update hanya saat tidak ada rapat |
+| Audio/video satu arah lewat terowongan | coturn me-relay dari `10.88.0.1`; prototipe dua arah sebelum Fase 1 dibangun penuh; self-test memeriksa kandidat `10.88.x.y` |
+| Port media terbuka lewat IPv6 global | IPv6 dikecualikan di LiveKit + firewall per interface (Fase 2) |
 | Versi LiveKit tertinggal | Update LiveKit lewat OTA setelah lolos skenario Fase 4 di device uji |
 
 ## 8. Urutan dan perkiraan
