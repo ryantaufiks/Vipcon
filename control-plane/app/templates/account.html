@@ -1,21 +1,25 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field with context %}
+{% from "_macros.html" import csrf_field, page_head, ico with context %}
 {% block content %}
-<h1>Account</h1>
+{{ page_head('Account', admin.email) }}
 <div class="grid2">
   <form method="post" action="/account/password" class="card">
     {{ csrf_field() }}
     <h2>Change password</h2>
+    <p class="card-sub">At least 12 characters. Other sessions stay signed in until they expire.</p>
     <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
     <label>New password <input type="password" name="new" minlength="12" autocomplete="new-password" required></label>
     <label>Confirm new password <input type="password" name="confirm" minlength="12" autocomplete="new-password" required></label>
-    <button class="primary">Save</button>
+    <div class="form-actions"><button class="primary">Change password</button></div>
   </form>
   <div class="card">
-    <h2>2FA</h2>
-    <p>2FA is mandatory for every superadmin. To reset an authenticator, run this on the server:</p>
+    <h2>Two-factor sign-in</h2>
+    <div class="note note-ok">On for every superadmin. It cannot be turned off.</div>
+    <p class="muted small">Lost your authenticator? Another superadmin with server access resets it with:</p>
     <pre>docker compose exec app python cli.py reset-2fa {{ admin.email }}</pre>
-    <p class="muted">Last sign-in: {{ admin.last_login|dt }}</p>
+    <dl>
+      <dt>Last sign-in</dt><dd>{{ admin.last_login|dt }}</dd>
+    </dl>
   </div>
 </div>
 {% endblock %}

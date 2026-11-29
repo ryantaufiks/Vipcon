@@ -1,28 +1,37 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head, ico with context %}
 {% block content %}
 <div class="no-print">
-  <h1>{{ 'New claim code' if regenerated else 'Device created' }}: <span class="mono">{{ device.device_id }}</span></h1>
-  <div class="flash error">
+  {{ page_head('New claim code' if regenerated else 'Device created', device.device_id, '/devices/' ~ device.device_id, 'Device page') }}
+  <div class="note note-warn">
     {% if regenerated %}
-      The old QR code is no longer valid. This new claim code is shown only once: print the label now.
-      {% if was_claimed %}<br>This device was already claimed. A new Client Admin can only claim it again after a factory reset.{% endif %}
+      The old QR code no longer works. This claim code is shown only once: print the label now.
+      {% if was_claimed %}This device was already claimed; a new Client Admin can only claim it again after a factory reset.{% endif %}
     {% else %}
-      This page is shown only once. Download <code>device.json</code> and print the label now. The device secret and claim code cannot be viewed again.
+      This page is shown only once. Download <code>device.json</code> and print the label now: the device secret and claim code cannot be viewed again.
     {% endif %}
   </div>
   {% if device_json %}
-  <div class="card">
-    <h2>1. device.json</h2>
-    <p>Copy it to the SD card boot partition: <code>/boot/firmware/device.json</code>. It is read once by <code>first-boot.sh</code> and then deleted.</p>
-    <p><a class="button primary" href="{{ device_json_href }}" download="device.json">Download device.json</a></p>
-    <details><summary>Show contents</summary><pre>{{ device_json }}</pre></details>
+  <div class="card step">
+    <span class="step-n">1</span>
+    <div>
+      <h2>device.json</h2>
+      <p class="muted">Copy it to the SD card's boot partition as <code>/boot/firmware/device.json</code>. <code>first-boot.sh</code> reads it once and then deletes it.</p>
+      <div class="form-actions"><a class="button primary" href="{{ device_json_href }}" download="device.json">{{ ico('download') }}Download device.json</a></div>
+      <details><summary>Show contents</summary><pre>{{ device_json }}</pre></details>
+    </div>
   </div>
   {% endif %}
-  <div class="card">
-    <h2>{{ '2. ' if device_json }}Label</h2>
-    <p>Claim URL: <code class="wrap">{{ claim_url }}</code></p>
-    <p><button class="primary" data-print>Print label</button> <a class="button" href="/devices/{{ device.device_id }}">Go to device page</a></p>
+  <div class="card step">
+    <span class="step-n">{{ '2' if device_json else '1' }}</span>
+    <div>
+      <h2>Label</h2>
+      <p class="muted">Stick it on the device. The Client Admin scans it to activate the device.</p>
+      <p class="small">Claim link: <code class="wrap">{{ claim_url }}</code></p>
+      <div class="form-actions"><button class="primary" data-print>{{ ico('print') }}Print label</button><a class="button" href="/devices/{{ device.device_id }}">Go to the device page</a></div>
+    </div>
   </div>
+  <div class="section-head"><h2>Label preview</h2></div>
 </div>
 <div class="label">
   <div class="label-qr"><img src="{{ qr }}" alt="Claim QR code"></div>

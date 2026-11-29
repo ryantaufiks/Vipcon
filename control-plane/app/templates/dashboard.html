@@ -1,7 +1,9 @@
 {% extends "base.html" %}
-{% from "_macros.html" import device_table, alert_list with context %}
+{% from "_macros.html" import device_table, alert_list, page_head, ico with context %}
 {% block content %}
-<div class="head"><h1>Overview</h1><a class="button primary" href="/devices/new">+ New device</a></div>
+{% call page_head('Overview', 'The whole fleet at a glance: what is online, what needs attention, and how many people are in meetings right now.') %}
+  <a class="button primary" href="/devices/new">{{ ico('plus') }}New device</a>
+{% endcall %}
 <div class="stats">
   <div class="stat"><b>{{ stats.devices }}</b><span>devices</span></div>
   <div class="stat"><b>{{ stats.online }}</b><span>online</span></div>
@@ -25,11 +27,11 @@
 {% endif %}
 {% if expiring %}
 <div class="card warnbox">
-  <h2>Contracts ending within 30 days</h2>
+  <div class="card-headrow"><h2>Contracts ending within 30 days</h2><a class="small" href="/contracts">All contracts</a></div>
   <ul>{% for c in expiring %}<li><a href="/contracts/{{ c.id }}">{{ c.client.name }} · <span class="mono">{{ c.device.device_id }}</span></a> ends {{ c.end_date }}</li>{% endfor %}</ul>
 </div>
 {% endif %}
-<h2>Devices</h2>
+<div class="section-head"><h2>Devices</h2><a href="/devices">All devices</a></div>
 {{ device_table(rows) }}
 <p class="muted small">Superadmins only see device metadata. User names, rooms, participants, chat and media are never sent here: meeting health arrives as counts and averages only.</p>
 {% endblock %}

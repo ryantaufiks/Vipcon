@@ -1,13 +1,19 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head, ico, empty, contract_badge with context %}
 {% block content %}
-<div class="head"><h1>Contracts</h1><a class="button primary" href="/contracts/new">+ New contract</a></div>
-<table><thead><tr><th>Client</th><th>Device</th><th>Plan</th><th>Period</th><th>Status</th><th>Price</th></tr></thead><tbody>
+{% call page_head('Contracts', 'A device only has an active licence while an active contract covers today.') %}
+  <a class="button primary" href="/contracts/new">{{ ico('plus') }}New contract</a>
+{% endcall %}
+<div class="table-wrap">
+<table><thead><tr><th>Client</th><th>Device</th><th>Plan</th><th>Period</th><th>Status</th><th class="num">Price</th></tr></thead><tbody>
 {% for c in contracts %}<tr>
   <td><a href="/clients/{{ c.client.id }}">{{ c.client.name }}</a></td>
   <td><a class="mono" href="/devices/{{ c.device.device_id }}">{{ c.device.device_id }}</a></td>
   <td>{{ c.plan.name }}</td>
-  <td><a href="/contracts/{{ c.id }}">{{ c.start_date }} → {{ c.end_date }}</a>{% if c.status == 'active' and c.end_date < today %} <span class="badge lic-expired">overdue</span>{% endif %}</td>
-  <td>{{ c.status }}</td><td>{{ CURRENCY }} {{ c.price_agreed|money }}</td>
-</tr>{% else %}<tr><td colspan="6" class="empty">No contracts yet.</td></tr>{% endfor %}
+  <td class="nowrap"><a href="/contracts/{{ c.id }}">{{ c.start_date }} → {{ c.end_date }}</a></td>
+  <td>{{ contract_badge(c, today) }}</td>
+  <td class="num">{{ CURRENCY }} {{ c.price_agreed|money }}</td>
+</tr>{% else %}<tr><td colspan="6">{{ empty('file', 'No contracts yet', 'Create one to give a device an active licence.') }}</td></tr>{% endfor %}
 </tbody></table>
+</div>
 {% endblock %}

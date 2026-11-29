@@ -1,12 +1,18 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head, ico, empty, yesno with context %}
 {% block content %}
-<div class="head"><h1>Plans</h1><a class="button primary" href="/plans/new">+ New plan</a></div>
-<table><thead><tr><th>Name</th><th>Mode</th><th>Price / month</th><th>Price / year</th><th>Participants</th><th>Users</th><th>Concurrent meetings</th><th>E2EE default</th><th>Active</th></tr></thead><tbody>
-{% for p in plans %}<tr>
+{% call page_head('Plans', 'What a contract includes: limits, connectivity and defaults. Changes apply at each device\'s next licence refresh.') %}
+  <a class="button primary" href="/plans/new">{{ ico('plus') }}New plan</a>
+{% endcall %}
+<div class="table-wrap">
+<table><thead><tr><th>Name</th><th>Mode</th><th class="num">Per month</th><th class="num">Per year</th><th class="num">Participants</th><th class="num">Users</th><th class="num">Meetings at once</th><th>Internet</th><th>E2EE default</th><th>Status</th></tr></thead><tbody>
+{% for p in plans %}{% set f = p.features or {} %}<tr>
   <td><a href="/plans/{{ p.id }}">{{ p.name }}</a></td><td>{{ p.connectivity_mode }}</td>
-  <td>{{ CURRENCY }} {{ p.price_monthly|money }}</td><td>{{ CURRENCY }} {{ p.price_yearly|money }}</td>
-  <td>{{ p.max_participants }}</td><td>{{ p.max_users }}</td><td>{{ p.max_concurrent_meetings }}</td>
-  <td>{{ 'yes' if (p.features or {}).get('e2ee_default') else 'no' }}</td><td>{{ 'yes' if p.active else 'no' }}</td>
-</tr>{% else %}<tr><td colspan="9" class="empty">No plans yet. Create some first, e.g. Standard and Sovereign.</td></tr>{% endfor %}
+  <td class="num">{{ CURRENCY }} {{ p.price_monthly|money }}</td><td class="num">{{ CURRENCY }} {{ p.price_yearly|money }}</td>
+  <td class="num">{{ p.max_participants }}</td><td class="num">{{ p.max_users }}</td><td class="num">{{ p.max_concurrent_meetings }}</td>
+  <td>{{ yesno(f.get('internet_access')) }}</td><td>{{ yesno(f.get('e2ee_default')) }}</td>
+  <td>{{ yesno(p.active, 'Active', 'Retired') }}</td>
+</tr>{% else %}<tr><td colspan="10">{{ empty('file', 'No plans yet', 'Create some first, for example Standard and Sovereign.') }}</td></tr>{% endfor %}
 </tbody></table>
+</div>
 {% endblock %}
