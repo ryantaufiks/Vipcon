@@ -1029,4 +1029,9 @@ def test_every_console_page_renders(client, admin):
         assert r.status_code == 200, (path, r.text[-500:])
         assert 'class="sidebar' in r.text and "/static/theme.js" in r.text, path
     assert client.get("/static/fonts/inter-latin-wght.woff2").status_code == 200
+    # Stylesheet and scripts carry a content hash, so a cached old copy is never used with a new page.
+    import hashlib
+    css = open(os.path.join(HERE, "..", "app", "static", "style.css"), "rb").read()
+    page = client.get("/").text
+    assert f'/static/style.css?v={hashlib.sha256(css).hexdigest()[:12]}' in page and "/static/theme.js?v=" in page
     assert client.get("/static/img/vipcon-logo-light.png").status_code == 200
