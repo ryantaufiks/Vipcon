@@ -16,13 +16,13 @@ WireGuard, firewall, buffer UDP, monitoring, uji beban) diterapkan di sekeliling
 | Cloudflare Tunnel dan Tailscale tetap wajib | Cloudflare: link publik untuk halaman dan signaling. Tailscale: jalur dukungan teknis. |
 | Pintu tetap terbuka untuk engine lain | Lapisan `vipcon-rtc` di frontend dan `livekit_admin.py` di backend menjadi satu-satunya tempat yang tahu soal LiveKit. |
 
-## 2. Yang sudah berjalan (v1.x, per `main` 10b3fea)
+## 2. Yang sudah berjalan (per `main` 28c7a91, 29-11-2026)
 
 | Area | Kondisi |
 |---|---|
 | Media | LiveKit di Pi: **satu port UDP (7882) untuk semua rapat** + TCP 7881; API dan signaling hanya di localhost lewat Caddy |
 | Akses internet | Cloudflare Tunnel per device (`<site>.<root>`), hanya halaman meeting dan API tamu |
-| Relay media | coturn di server: UDP/TCP 3478 dan **TLS 443**, kredensial TURN REST 4 jam |
+| Relay media | coturn di server: UDP/TCP 3478 dan **TLS 443**, kredensial TURN REST 4 jam; relay ke device **lewat terowongan WireGuard** (Fase 1) |
 | Enkripsi | DTLS-SRTP selalu; **E2EE opsional** per rapat (LiveKit E2EE, kunci hanya di fragmen link undangan) |
 | Akun | Client Admin, Host, Member; 2FA (TOTP); pemulihan admin dan Recovery Kit |
 | Data | Tanpa rekaman; backup terenkripsi opsional dengan kunci milik klien |
@@ -102,7 +102,11 @@ Branch `feat/handover-ready` (perlu disusun ulang di atas `main` terbaru).
 **Selesai bila:** device baru dari kartu SD kosong sampai PASS dengan satu perintah, dan satu
 rilis bisa sampai ke device tanpa SSH, termasuk rollback saat gagal.
 
-### Fase 1 — Terowongan WireGuard untuk media
+### Fase 1 — Terowongan WireGuard untuk media (berjalan di produksi; sisa uji jaringan sulit)
+
+> **Status 29-11-2026:** dibangun, di-merge ke `main` (`28c7a91`), dan berjalan di control plane
+> produksi serta Pi uji `client1`. Uji tamu dari data seluler lulus dua arah. Yang belum: tiga uji
+> jaringan sulit di bawah. Lihat "Hasil produksi" di akhir bagian ini.
 
 **Server**
 - `wg0` di server, `10.88.0.1/16`, UDP 51820 (buka di firewall Lighthouse).
@@ -182,6 +186,43 @@ Host di laptop pada Wi-Fi kantor, tamu di HP dengan data seluler.
 
 Belum diuji di prototipe: Pi di belakang CGNAT, IP kantor berubah di tengah rapat, jaringan yang
 hanya membuka 443 (TURN-TLS lewat terowongan), dan device lama + baru pada satu coturn.
+
+**Hasil produksi (29-11-2026): lulus untuk tamu dari data seluler.**
+
+Implementasi akhir, dan bedanya dengan rancangan di atas:
+
+| Bagian | Yang dibangun |
+|---|---|
+| Alamat device | Diturunkan dari ID device: `10.88.0.0 + id + 1` (client1 = `10.88.0.2`). Hanya satu kolom baru, `wg_public_key`; tidak perlu tabel alokasi karena ID tidak pernah dipakai ulang. |
+| Konfigurasi | Heartbeat mengembalikan blok `wireguard` (alamat, jaringan, key server, endpoint, keepalive 25) bila TURN, DNS publik, dan akses internet aktif. `POST /api/v1/wireguard` hanya mendaftarkan public key (422 key tidak valid, 409 key milik device lain, dicatat di audit). |
+| Server | Container `wg-sync` memegang `wg0` dan private key server (hanya root). App (uid 10001) menulis daftar peer ke folder sendiri `/wg/peers`; `wg-sync` menerapkannya tiap 10 detik dengan `wg syncconf`. |
+| coturn | `relay-ip=10.88.0.1`, `external-ip=<publik>/10.88.0.1`, `allowed-peer-ip=10.88.0.0-10.88.255.255`; dimulai setelah `wg-sync` sehat. |
+| Device | Agent membuat key (mode 600), mendaftarkan public key, menulis config; `vipcon-wg.path` → `wg-apply.sh` menyalakan `wg-quick@wg-vipcon` (sebelum `appliance.service`). Config kosong = terowongan dimatikan. |
+| LiveKit | Dengan terowongan aktif: `node_ip` = IP LAN, `advertise_internal_ip: true`, tanpa STUN. Restart untuk mengikat `wg-vipcon` dibatasi sekali per 10 menit. |
+| Migrasi | Hanya ada satu device, jadi coturn produksi langsung dipindah ke relay `10.88.0.1`; coturn kedua tidak diperlukan. |
+
+Bug yang ditemukan saat deploy dan sudah diperbaiki: app control plane berjalan non-root dan gagal
+diam-diam menulis daftar peer ke `/wg` milik root (0 peer di `wg0`). Sekarang app punya subfolder
+sendiri, kegagalan menulis dicatat di log, dan sudah diuji dengan uid produksi.
+
+Uji: host di laptop pada Wi-Fi kantor, tamu di HP dengan data seluler, relay produksi (bukan coturn
+uji).
+
+| Ukuran | Hasil |
+|---|---|
+| Peer di `wg0` | 1 (client1), diterapkan otomatis dari database |
+| Pi → server (media host ke tamu) | 68,3 MiB |
+| Server → Pi (media tamu ke host) | 17,3 MiB |
+| Error di `wg-vipcon` | 0 (3 paket drop dari ±66 ribu) |
+| Kandidat LAN dan Tailscale Pi | ditolak coturn (sesuai `allowed-peer-ip`) |
+| Audio dan video | lancar dua arah |
+
+Sisa sebelum Fase 1 dinyatakan selesai:
+- [ ] Pi di belakang CGNAT (hotspot HP).
+- [ ] IP publik kantor berubah di tengah rapat.
+- [ ] Jaringan tamu yang hanya membuka 443 (TURN-TLS).
+- [ ] `vipcon-selftest` memeriksa 7882 terikat ke `10.88.x.y` (menunggu Fase 0 di-rebase ke `main`).
+- [ ] Peserta di gedung tetap memakai jalur LAN langsung (cek `chrome://webrtc-internals`).
 
 ### Fase 2 — Hardening jaringan device
 
@@ -279,7 +320,7 @@ dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skena
 | Fase | Perkiraan |
 |---|---|
 | 0. Sekali pasang + OTA | 1–2 minggu |
-| 1. WireGuard | 1–2 minggu |
+| 1. WireGuard | 1–2 minggu (**berjalan di produksi**; sisa uji jaringan sulit) |
 | 2. Hardening jaringan | 2–3 hari |
 | 3. Monitoring | 1–2 minggu |
 | 4. Uji beban | 3–5 hari |
