@@ -3,13 +3,13 @@
 // The key is made in the host's browser when an encrypted meeting is created and travels only in
 // the invitation link's fragment (…/m/<room>#k=<key>). Browsers never send the fragment to a server,
 // so the device (which relays the media) never has it and cannot see or hear the meeting. Each
-// browser encrypts what it sends and decrypts what it receives (LiveKit E2EE, insertable streams).
-import { isE2EESupported } from 'livekit-client'
+// browser encrypts what it sends and decrypts what it receives (the engine's E2EE, insertable streams).
+import { e2eeSupported as engineE2EE } from './rtc/index.js'
 
 const STORE = 'vipcon-e2ee:' // + room. localStorage on the host's browser, sessionStorage for guests
 
 export function e2eeSupported() {
-  try { return isE2EESupported() } catch { return false }
+  return engineE2EE()
 }
 
 export function newMeetingKey() {

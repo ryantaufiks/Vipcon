@@ -30,6 +30,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
+import livekit_admin  # noqa: E402
 from models import User  # noqa: E402
 from security import hash_password  # noqa: E402
 
@@ -41,9 +42,9 @@ CLOSED = []
 @pytest.fixture(scope="module")
 def client():
     # camelCase + string int64, as protojson emits; plus one room whose summary says 0 but has people.
-    main.list_rooms = lambda: [{"name": n, "numParticipants": c, "creationTime": "1800000000"} for n, c in LIVE.items()]
-    main.list_participants = lambda room: {"participants": [{"identity": "x"}] * LAGGING.get(room, 0)}
-    main.delete_room = lambda room: CLOSED.append(room)
+    livekit_admin.list_rooms = lambda: [{"name": n, "numParticipants": c, "creationTime": "1800000000"} for n, c in LIVE.items()]
+    livekit_admin.list_participants = lambda room: {"participants": [{"identity": "x"}] * LAGGING.get(room, 0)}
+    livekit_admin.delete_room = lambda room: CLOSED.append(room)
     with TestClient(main.app) as c:
         db = main.SessionLocal()
         db.add(User(username="host", display_name="Host", password_hash=hash_password("host-password-1"), role="admin", active=True))
@@ -87,11 +88,11 @@ def test_meetings_now_lists_only_live_visible_meetings(client):
 def test_meetings_now_when_livekit_is_down(client):
     def boom():
         raise Exception("down")
-    saved, main.list_rooms = main.list_rooms, boom
+    saved, livekit_admin.list_rooms = livekit_admin.list_rooms, boom
     try:
         assert client.get("/api/v1/meetings/now").status_code == 503
     finally:
-        main.list_rooms = saved
+        livekit_admin.list_rooms = saved
 
 
 def test_internet_requests_need_the_room_key_for_meetings_now(client, tmp_path, monkeypatch):
@@ -182,7 +183,7 @@ def test_new_users_are_validated(client):
 
 def test_console_join_by_role(client, monkeypatch):
     monkeypatch.setattr(main, "MAX_CONCURRENT_MEETINGS", 100)
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
     admin = {"Authorization": f"Bearer {token(client)}"}
     for name, role in (("hosta", "host"), ("hostb", "host"), ("staff1", "member")):
         client.post("/api/v1/users", json={"username": name, "password": f"{name}-password", "role": role,
@@ -466,7 +467,7 @@ def test_optional_fields_accept_null_as_the_web_app_sends_them(client, monkeypat
                                               "lobby": False}, headers=auth)
     assert m.status_code == 200, m.text
     assert m.json()["has_passcode"] is False and m.json()["scheduled_at"] is None
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
     r = client.post("/api/v1/join", json={"room": m.json()["room_name"], "identity": "Guest", "passcode": None})
     assert r.status_code == 200, r.text
     r = client.post("/api/v1/login", json={"username": "host", "password": "host-password-1", "totp": None})
@@ -487,7 +488,7 @@ def test_encrypted_meetings_never_hold_the_key(client, monkeypatch):
 
 def test_a_host_admits_only_into_their_own_meeting(client, monkeypatch):
     monkeypatch.setattr(main, "MAX_CONCURRENT_MEETINGS", 100)
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
     add_user(client, "lobbyhost1", "host")
     add_user(client, "lobbyhost2", "host")
     h1, h2 = sign_in(client, "lobbyhost1"), sign_in(client, "lobbyhost2")
@@ -509,7 +510,7 @@ def test_an_admission_survives_a_lost_poll(client, monkeypatch):
     """The guest's page may drop a poll's answer (a re-render, a flaky network): the admission must
     still be there on the next poll, or the guest waits forever."""
     monkeypatch.setattr(main, "MAX_CONCURRENT_MEETINGS", 100)
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
     auth = {"Authorization": f"Bearer {token(client)}"}
     m = client.post("/api/v1/meetings", json={"title": "Lobby", "lobby": True}, headers=auth).json()
     tickets = {}
@@ -535,7 +536,7 @@ def test_an_admission_survives_a_lost_poll(client, monkeypatch):
 def test_only_the_guest_who_asked_collects_the_admission(client, monkeypatch):
     """Knowing a waiting guest's name is not enough to take their place."""
     monkeypatch.setattr(main, "MAX_CONCURRENT_MEETINGS", 100)
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
     auth = {"Authorization": f"Bearer {token(client)}"}
     m = client.post("/api/v1/meetings", json={"title": "Tickets", "lobby": True}, headers=auth).json()
     asked = client.post("/api/v1/join", json={"room": m["room_name"], "identity": "Ann"}).json()
@@ -549,9 +550,9 @@ def test_only_the_guest_who_asked_collects_the_admission(client, monkeypatch):
 
 def test_a_removed_guest_cannot_walk_back_in(client, monkeypatch):
     monkeypatch.setattr(main, "MAX_CONCURRENT_MEETINGS", 100)
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
     removed = []
-    monkeypatch.setattr(main, "remove_participant", lambda room, who: removed.append((room, who)))
+    monkeypatch.setattr(livekit_admin, "remove_participant", lambda room, who: removed.append((room, who)))
     auth = {"Authorization": f"Bearer {token(client)}"}
     m = client.post("/api/v1/meetings", json={"title": "Kick", "lobby": True}, headers=auth).json()
     asked = client.post("/api/v1/join", json={"room": m["room_name"], "identity": "Troll"}).json()
@@ -570,7 +571,7 @@ def test_a_removed_guest_cannot_walk_back_in(client, monkeypatch):
 
 def test_a_locked_meeting_takes_no_one_new(client, monkeypatch):
     monkeypatch.setattr(main, "MAX_CONCURRENT_MEETINGS", 100)
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
     host, other = sign_in(client, "lobbyhost1"), sign_in(client, "lobbyhost2")  # made by an earlier test (user limit)
     m = client.post("/api/v1/meetings", json={"title": "Lock", "lobby": False}, headers=host).json()
     assert client.post(f"/api/v1/meetings/{m['id']}/lock", json={"locked": True}, headers=other).status_code == 403
@@ -605,7 +606,7 @@ def test_mute_all_spares_the_hosts_and_screen_audio(monkeypatch):
 
 def test_mute_all_needs_the_host(client, monkeypatch):
     monkeypatch.setattr(main, "MAX_CONCURRENT_MEETINGS", 100)
-    monkeypatch.setattr(main, "mute_all", lambda room: 3)
+    monkeypatch.setattr(livekit_admin, "mute_all", lambda room: 3)
     owner, stranger = sign_in(client, "lobbyhost1"), sign_in(client, "lobbyhost2")
     m = client.post("/api/v1/meetings", json={"title": "Quiet"}, headers=owner).json()
     assert client.post(f"/api/v1/meetings/{m['id']}/moderate/mute-all", headers=stranger).status_code == 403
@@ -692,11 +693,11 @@ def test_encrypted_backup_and_restore(client, monkeypatch):
 
 def test_meeting_quality_reports_and_health(client, monkeypatch):
     import health
-    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
-    monkeypatch.setattr(main, "list_rooms", lambda: [{"name": "q-room", "numParticipants": 3, "creationTime": "1800000000"}])
-    monkeypatch.setattr(main, "list_participants", lambda room: {"participants": [
+    monkeypatch.setattr(livekit_admin, "_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(livekit_admin, "list_rooms", lambda: [{"name": "q-room", "numParticipants": 3, "creationTime": "1800000000"}])
+    monkeypatch.setattr(livekit_admin, "list_participants", lambda room: {"participants": [
         {"identity": "Ana", "metadata": '{"host": true}'}, {"identity": "Budi"}, {"identity": "Citra"}]})
-    tok = main.issue_livekit_token("Budi", "q-room", room_admin=False)["token"]
+    tok = livekit_admin.join_token("Budi", "q-room", moderator=False)["token"]
     bearer = {"Authorization": f"Bearer {tok}"}
 
     # Reports are checked, clamped and attributed by the meeting token, not by the body.
@@ -709,7 +710,7 @@ def test_meeting_quality_reports_and_health(client, monkeypatch):
         "quality": "poor", "path": "relay", "loss_in_pct": 250, "loss_out_pct": 3, "rtt_ms": 180, "kbps_in": 900,
         "kbps_out": 600, "identity": "Ana"})
     assert r.status_code == 200
-    ana = main.issue_livekit_token("Ana", "q-room", room_admin=True)["token"]
+    ana = livekit_admin.join_token("Ana", "q-room", moderator=True)["token"]
     client.post("/api/v1/stats", headers={"Authorization": f"Bearer {ana}"},
                 json={"quality": "excellent", "path": "direct", "loss_in_pct": 0.2, "rtt_ms": 12, "kbps_in": 1500})
 
@@ -760,3 +761,24 @@ def test_throttling_without_get_throttled(tmp_path, monkeypatch):
     (tmp_path / "flags").write_text("0x50005")
     monkeypatch.setattr(health, "THROTTLED_FILE", str(tmp_path / "flags"))
     assert health.throttled() == {"now": ["under-voltage", "throttled"], "since_boot": ["under-voltage", "throttled"]}
+
+
+def test_only_the_engine_layer_knows_livekit():
+    """Phase 5 boundary: LiveKit's API, tokens and data shapes stay in livekit_admin.py."""
+    src = open(os.path.join(os.path.dirname(__file__), "main.py")).read()
+    for leak in ("twirp", "numParticipants", "creationTime", "roomAdmin", "LIVEKIT", "from livekit_admin import"):
+        assert leak not in src, leak
+    monkey = livekit_admin.list_rooms, livekit_admin.list_participants, livekit_admin._credentials
+    try:
+        livekit_admin._credentials = lambda: ("devkey", "devsecret-0123456789abcdef0123456789")
+        livekit_admin.list_rooms = lambda: [{"name": "a", "num_participants": "0", "creation_time": "5"},
+                                            {"name": "b", "numParticipants": 2, "creationTime": "7"}, {"name": ""}]
+        livekit_admin.list_participants = lambda room: {"participants": [{"identity": "x", "metadata": '{"host": true}'}] if room == "a" else []}
+        assert livekit_admin.active_rooms() == {"a": {"participants": 1, "started": 5}, "b": {"participants": 2, "started": 7}}
+        assert livekit_admin.participants("a") == [{"identity": "x", "host": True}]
+        tok = livekit_admin.join_token("Ana", "a", moderator=True)["token"]
+        assert livekit_admin.verify_join_token(tok, 60) == ("a", "Ana")
+        assert livekit_admin.verify_join_token(tok + "x", 60) is None
+        assert livekit_admin.verify_join_token("junk", 60) is None
+    finally:
+        livekit_admin.list_rooms, livekit_admin.list_participants, livekit_admin._credentials = monkey

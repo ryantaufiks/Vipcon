@@ -329,7 +329,11 @@ Sisa:
 
 **Selesai bila:** batas di landing page dan di lisensi berasal dari hasil uji, bukan perkiraan.
 
-### Fase 5 — Lapisan `vipcon-rtc`
+### Fase 5 — Lapisan `vipcon-rtc` (selesai)
+
+> **Status 29-11-2026:** selesai. Hanya `device/web/src/rtc/livekit.js` yang mengimpor
+> `livekit-client`, dan hanya `device/app/livekit_admin.py` yang tahu API, token, dan bentuk data
+> LiveKit. Lihat "Hasil" di akhir bagian ini.
 
 - Modul kecil `device/web/src/rtc/` yang membungkus `livekit-client`: sambung, terbitkan
   kamera/mic/layar, daftar peserta, event, E2EE. `Room.jsx`, `VideoTile.jsx`, `Panels.jsx`,
@@ -338,6 +342,24 @@ Sisa:
 
 **Selesai bila:** tidak ada import `livekit-client` di luar `rtc/`. Mengganti engine nantinya
 hanya menyentuh dua lapisan ini.
+
+**Hasil (29-11-2026):**
+
+| Lapisan | Isi |
+|---|---|
+| Browser: `rtc/index.js` | Kontrak netral: `createCall({url, token, e2eeKey})` dengan `connect`, `disconnect`, `participants()`, `setMic`, `setCamera`, `setScreenShare`, `send`, `sample()`, dan event (`change`, `joined`, `screen-share`, `muted-by-host`, `data`, `e2ee-error`, `reconnecting`, `reconnected`, `ended`). Peserta: `id`, `identity`, `name`, `isLocal`, `isHost`, `has()`, `isOn()`, `attach()`, `onChange()`. |
+| Browser: `rtc/livekit.js` | Satu-satunya file yang mengimpor `livekit-client`. Juga memegang E2EE (key provider, worker) dan pembacaan statistik WebRTC. |
+| Pemakai | `Room.jsx`, `VideoTile.jsx`, `Panels.jsx`, `e2ee.js`, `stats.js` hanya memakai kontrak di atas. |
+| Backend: `livekit_admin.py` | Ditambah `join_token`, `verify_join_token`, `active_rooms`, `participants`, `close_room`; `main.py` hanya memakai fungsi netral lewat `import livekit_admin as rtc`. Format Twirp (camelCase/snake_case), `metadata`, dan klaim token tidak lagi muncul di `main.py`. |
+
+Uji: tes backend (33 lulus, termasuk tes batas yang gagal bila format LiveKit bocor ke `main.py`);
+rapat nyata di lokal dengan LiveKit 1.13.11 dan peserta dummy `lk load-test`: video peserta tampil,
+panel People, keluarkan peserta, statistik Health dari browser, dan akhiri rapat (room benar-benar
+tertutup).
+
+Yang sengaja dibiarkan: nama field `livekit_ok` di API Health dan kolom heartbeat (kontrak data
+dengan console; berarti "media server hidup"), dan agent yang mengatur `livekit.yaml` (infrastruktur
+device, bukan aplikasi).
 
 ### Fase 6 — Evaluasi engine lain (hanya bila ada pemicu)
 
@@ -383,7 +405,7 @@ dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skena
 | 2. Hardening jaringan | 2–3 hari (**berjalan di produksi**; sisa Caddy dan selftest) |
 | 3. Monitoring | 1–2 minggu (**berjalan di produksi**; sisa notifikasi) |
 | 4. Uji beban | 3–5 hari |
-| 5. `vipcon-rtc` | 3–5 hari |
+| 5. `vipcon-rtc` | 3–5 hari (**selesai**) |
 | 6. Engine lain | hanya bila dipicu |
 
 Fase 2 kecil dan bisa disisipkan kapan saja; Fase 1 sebaiknya sebelum device kedua dipasang di

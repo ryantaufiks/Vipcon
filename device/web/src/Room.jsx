@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Room as LKRoom, RoomEvent, Track, DisconnectReason, ExternalE2EEKeyProvider } from 'livekit-client'
+import { createCall } from './rtc/index.js'
 import VideoTile from './VideoTile.jsx'
 import { ChatPanel, PeoplePanel } from './Panels.jsx'
 import { Logo, Button, Menu, MenuItem, PublicLayout, useToast, useConfirm } from './ui.jsx'
@@ -49,7 +49,7 @@ const canShareScreen = !!navigator.mediaDevices?.getDisplayMedia
 export default function Room({ session, onLeave }) {
   const toast = useToast()
   const confirm = useConfirm()
-  const roomRef = useRef(null)
+  const callRef = useRef(null)
   const leavingRef = useRef(false)
   const onLeaveRef = useRef(onLeave)
   onLeaveRef.current = onLeave
@@ -65,95 +65,61 @@ export default function Room({ session, onLeave }) {
   const [meetingId, setMeetingId] = useState(null)
   const [lobby, setLobby] = useState([])
   const [locked, setLocked] = useState(false)
-  const selfMuteRef = useRef(false) // our own mic button, to tell it apart from the host muting us
   const seenLobby = useRef(new Set())
   const now = useNow()
 
   const refresh = useCallback(() => {
-    const room = roomRef.current
-    if (!room) return
-    setParticipants([room.localParticipant, ...room.remoteParticipants.values()])
+    const call = callRef.current
+    if (!call) return
+    setParticipants(call.participants())
     setVersion((v) => v + 1)
   }, [])
 
   useEffect(() => {
+    // Through the device (https) the engine's signalling is proxied on the same host.
+    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
+    const url = session.wsUrl?.startsWith('wss://') ? session.wsUrl : `${proto}://${window.location.host}`
     // End-to-end encrypted meeting: every frame is encrypted in this browser with the key from the
     // invitation link, so the device relays media it cannot read.
-    let keyProvider = null
-    let worker = null
-    if (session.e2eeKey) {
-      keyProvider = new ExternalE2EEKeyProvider()
-      worker = new Worker(new URL('livekit-client/e2ee-worker', import.meta.url), { type: 'module' })
-    }
-    const room = new LKRoom({ adaptiveStream: true, dynacast: true, ...(keyProvider ? { encryption: { keyProvider, worker } } : {}) })
-    roomRef.current = room
+    const call = createCall({ url, token: session.token, e2eeKey: session.e2eeKey })
+    callRef.current = call
     leavingRef.current = false
     let closed = false // this connection was closed by us (unmount, leave): its events are stale
     let stopStats = null
 
-    const onData = (payload) => {
-      try {
-        const msg = JSON.parse(new TextDecoder().decode(payload))
-        if (typeof msg.text !== 'string') return
-        setMessages((m) => [...m, { from: String(msg.from || 'Guest'), text: msg.text.slice(0, 2000), ts: Number(msg.ts) || Date.now() }])
-        if (panelRef.current !== 'chat') setUnread((u) => u + 1)
-        playChat()
-      } catch { /* not a chat message */ }
-    }
+    call.on('change', refresh)
+    call.on('screen-share', () => playScreenShare())
+    call.on('joined', (p) => { playJoin(); toast({ kind: 'info', message: `${p.name} joined`, key: 'join' }) })
+    call.on('muted-by-host', () => {
+      toast({ kind: 'info', key: 'muted-by-host', message: 'The host muted your microphone. You can unmute when you need to speak.' })
+    })
+    call.on('data', (msg) => {
+      if (typeof msg?.text !== 'string') return
+      setMessages((m) => [...m, { from: String(msg.from || 'Guest'), text: msg.text.slice(0, 2000), ts: Number(msg.ts) || Date.now() }])
+      if (panelRef.current !== 'chat') setUnread((u) => u + 1)
+      playChat()
+    })
+    call.on('e2ee-error', () => {
+      toast({ kind: 'error', key: 'e2ee', duration: 0,
+        message: 'Some audio or video cannot be decrypted. Everyone must join with the same invitation link.' })
+    })
+    call.on('reconnecting', () => setReconnecting(true))
+    call.on('reconnected', () => setReconnecting(false))
+    call.on('ended', (reason) => {
+      if (closed || leavingRef.current) return
+      onLeaveRef.current(reason)
+    })
 
-    room
-      .on(RoomEvent.TrackSubscribed, (track, pub) => {
-        refresh()
-        if (pub?.source === Track.Source.ScreenShare) playScreenShare()
-      })
-      .on(RoomEvent.TrackUnsubscribed, refresh)
-      .on(RoomEvent.TrackMuted, (pub, participant) => {
-        refresh()
-        // A microphone muted without our own button press: the host muted us.
-        if (participant === room.localParticipant && pub?.source === Track.Source.Microphone && !selfMuteRef.current) {
-          toast({ kind: 'info', key: 'muted-by-host', message: 'The host muted your microphone. You can unmute when you need to speak.' })
-        }
-      })
-      .on(RoomEvent.TrackUnmuted, refresh)
-      .on(RoomEvent.TrackPublished, refresh)
-      .on(RoomEvent.TrackUnpublished, refresh)
-      .on(RoomEvent.LocalTrackPublished, refresh)
-      .on(RoomEvent.LocalTrackUnpublished, refresh)
-      .on(RoomEvent.ParticipantConnected, (p) => { refresh(); playJoin(); toast({ kind: 'info', message: `${p.identity} joined`, key: 'join' }) })
-      .on(RoomEvent.ParticipantDisconnected, refresh)
-      .on(RoomEvent.DataReceived, onData)
-      .on(RoomEvent.EncryptionError, () => {
-        toast({ kind: 'error', key: 'e2ee', duration: 0,
-          message: 'Some audio or video cannot be decrypted. Everyone must join with the same invitation link.' })
-      })
-      .on(RoomEvent.Reconnecting, () => setReconnecting(true))
-      .on(RoomEvent.Reconnected, () => { setReconnecting(false); refresh() })
-      .on(RoomEvent.Disconnected, (reason) => {
-        if (closed || leavingRef.current) return
-        const done = onLeaveRef.current
-        if (reason === DisconnectReason.PARTICIPANT_REMOVED) done('removed')
-        else if (reason === DisconnectReason.ROOM_DELETED) done('ended')
-        else if (reason === DisconnectReason.DUPLICATE_IDENTITY) done('duplicate')
-        else done('lost')
-      })
-
-    // Through the device (https) LiveKit's signalling is proxied on the same host.
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const wsUrl = session.wsUrl?.startsWith('wss://') ? session.wsUrl : `${proto}://${window.location.host}`
-    const ready = keyProvider
-      ? keyProvider.setKey(session.e2eeKey).then(() => room.setE2EEEnabled(true))
-      : Promise.resolve()
-    ready.then(() => room.connect(wsUrl, session.token))
+    call.connect()
       .then(async () => {
         setConnected(true)
         refresh()
-        if (!closed) stopStats = startStatsReporter(room, session.token)
-        const lp = room.localParticipant
+        if (!closed) stopStats = startStatsReporter(call, session.token)
         if (session.micOn !== false) {
-          try { await lp.setMicrophoneEnabled(true, session.audioId ? { deviceId: session.audioId } : undefined) } catch { /* no mic */ }
+          try { await call.setMic(true, session.audioId) } catch { /* no mic */ }
         }
         if (session.camOn !== false) {
-          try { await lp.setCameraEnabled(true, session.videoId ? { deviceId: session.videoId } : undefined) } catch { /* no camera */ }
+          try { await call.setCamera(true, session.videoId) } catch { /* no camera */ }
         }
         refresh()
       })
@@ -162,9 +128,8 @@ export default function Room({ session, onLeave }) {
     return () => {
       closed = true
       stopStats?.()
-      room.disconnect()
-      worker?.terminate()
-      if (roomRef.current === room) roomRef.current = null
+      call.disconnect()
+      if (callRef.current === call) callRef.current = null
     }
   }, [session, refresh, toast])
 
@@ -209,21 +174,18 @@ export default function Room({ session, onLeave }) {
     if (panel === 'chat') setUnread(0)
   }, [panel])
 
-  const lp = roomRef.current?.localParticipant
-  const micOn = !!lp?.isMicrophoneEnabled
-  const camOn = !!lp?.isCameraEnabled
-  const screenOn = !!lp?.isScreenShareEnabled
+  const call = callRef.current
+  const micOn = !!call?.micOn
+  const camOn = !!call?.cameraOn
+  const screenOn = !!call?.screenOn
 
   async function toggle(kind) {
-    const p = roomRef.current?.localParticipant
-    if (!p) return
+    const c = callRef.current
+    if (!c) return
     try {
-      if (kind === 'mic') {
-        selfMuteRef.current = true
-        try { await p.setMicrophoneEnabled(!p.isMicrophoneEnabled) } finally { setTimeout(() => { selfMuteRef.current = false }, 500) }
-      }
-      if (kind === 'cam') await p.setCameraEnabled(!p.isCameraEnabled)
-      if (kind === 'screen') await p.setScreenShareEnabled(!p.isScreenShareEnabled, { audio: true })
+      if (kind === 'mic') await c.setMic(!c.micOn)
+      if (kind === 'cam') await c.setCamera(!c.cameraOn)
+      if (kind === 'screen') await c.setScreenShare(!c.screenOn)
     } catch (e) {
       if (e?.name !== 'NotAllowedError') {
         toast({ kind: 'error', message: kind === 'screen' ? 'Screen sharing could not start.' : `Could not turn the ${kind === 'mic' ? 'microphone' : 'camera'} on. Check your browser’s permissions.` })
@@ -234,7 +196,7 @@ export default function Room({ session, onLeave }) {
 
   function sendMessage(text) {
     const msg = { from: session.identity, text, ts: Date.now() }
-    roomRef.current?.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(msg)), { reliable: true }).catch(() => {
+    callRef.current?.send(msg).catch(() => {
       toast({ kind: 'error', message: 'Message not sent. Check your connection.' })
     })
     setMessages((m) => [...m, msg])
@@ -291,7 +253,7 @@ export default function Room({ session, onLeave }) {
 
   function leave() {
     leavingRef.current = true
-    roomRef.current?.disconnect()
+    callRef.current?.disconnect()
     onLeave('left')
   }
   async function endForAll() {
@@ -300,7 +262,7 @@ export default function Room({ session, onLeave }) {
     try {
       await endMeeting(getToken(), meetingId)
       leavingRef.current = true
-      roomRef.current?.disconnect()
+      callRef.current?.disconnect()
       onLeave('ended-by-you')
     } catch (err) { toast({ kind: 'error', message: friendly(err) }) }
   }
@@ -308,7 +270,7 @@ export default function Room({ session, onLeave }) {
   const layout = useTileLayout(participants.length)
 
   const sharer = useMemo(
-    () => participants.find((p) => p.getTrackPublication(Track.Source.ScreenShare)?.track),
+    () => participants.find((p) => p.has('screen')),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [participants, version],
   )
@@ -330,7 +292,7 @@ export default function Room({ session, onLeave }) {
   }
 
   const tiles = participants.map((p) => (
-    <VideoTile key={p.sid || p.identity} participant={p} version={version} isLocal={p === lp} />
+    <VideoTile key={p.id} participant={p} version={version} />
   ))
   const title = session.title || 'Meeting'
 
@@ -358,7 +320,7 @@ export default function Room({ session, onLeave }) {
           ) : sharer ? (
             <div className="spotlight">
               <div className="spotlight-main">
-                <VideoTile participant={sharer} version={version} isLocal={sharer === lp} source="screen" />
+                <VideoTile participant={sharer} version={version} source="screen" />
               </div>
               <div className="filmstrip">{tiles}</div>
             </div>
@@ -369,7 +331,7 @@ export default function Room({ session, onLeave }) {
         </div>
         {panel === 'chat' && <ChatPanel messages={messages} me={session.identity} onSend={sendMessage} onClose={() => setPanel(null)} />}
         {panel === 'people' && (
-          <PeoplePanel participants={participants} localIdentity={session.identity} isHost={session.isHost} lobby={lobby}
+          <PeoplePanel participants={participants} isHost={session.isHost} lobby={lobby}
                        locked={locked} onMuteAll={muteEveryone} onLock={setLock}
                        onAdmit={admit} onReject={reject} onAdmitAll={admitAll} onKick={kick} onMute={mute}
                        onClose={() => setPanel(null)} />

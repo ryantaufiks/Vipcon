@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Track } from 'livekit-client'
 import { Avatar, Button, Menu, MenuItem } from './ui.jsx'
 import { X, Send, Mic, Camera, More, DoorIn, Lock } from './icons.jsx'
 import { time } from './format.js'
@@ -58,11 +57,9 @@ export function ChatPanel({ messages, me, onSend, onClose }) {
   )
 }
 
-export function PeoplePanel({ participants, localIdentity, isHost, lobby, locked, onAdmit, onReject, onAdmitAll, onKick, onMute,
+export function PeoplePanel({ participants, isHost, lobby, locked, onAdmit, onReject, onAdmitAll, onKick, onMute,
   onMuteAll, onLock, onClose }) {
-  const isHostOf = (p) => { try { return !!JSON.parse(p.metadata || '{}').host } catch { return false } }
-  const othersTalking = participants.some((p) => p.identity !== localIdentity && !isHostOf(p)
-    && p.getTrackPublication(Track.Source.Microphone) && !p.getTrackPublication(Track.Source.Microphone).isMuted)
+  const othersTalking = participants.some((p) => !p.isLocal && !p.isHost && p.isOn('mic'))
   return (
     <PanelShell title={`People (${participants.length})`} onClose={onClose}>
       {isHost && (
@@ -99,17 +96,15 @@ export function PeoplePanel({ participants, localIdentity, isHost, lobby, locked
         )}
         <div className="side-section"><span>In the meeting</span></div>
         {participants.map((p) => {
-          const you = p.identity === localIdentity
-          const mic = p.getTrackPublication(Track.Source.Microphone)
-          const cam = p.getTrackPublication(Track.Source.Camera)
-          const micOn = !!mic && !mic.isMuted
-          const camOn = !!cam && !cam.isMuted
-          const host = isHostOf(p)
+          const you = p.isLocal
+          const micOn = p.isOn('mic')
+          const camOn = p.isOn('camera')
+          const host = p.isHost
           return (
-            <div key={p.sid || p.identity} className="person">
-              <Avatar name={p.identity} size={30} />
+            <div key={p.id} className="person">
+              <Avatar name={p.name} size={30} />
               <span className="person-name">
-                {p.identity}
+                {p.name}
                 {you && <small>(you)</small>}
                 {host && !you && <small>Host</small>}
               </span>
@@ -119,7 +114,7 @@ export function PeoplePanel({ participants, localIdentity, isHost, lobby, locked
               </span>
               {isHost && !you && (
                 <Menu trigger={({ toggle }) => (
-                  <Button size="sm" variant="ghost" icon={<More size={16} />} onClick={toggle} aria-label={`Actions for ${p.identity}`} />
+                  <Button size="sm" variant="ghost" icon={<More size={16} />} onClick={toggle} aria-label={`Actions for ${p.name}`} />
                 )}>
                   <MenuItem icon={<Mic off size={16} />} onClick={() => onMute(p.identity)} disabled={!micOn}>Mute microphone</MenuItem>
                   <MenuItem icon={<X size={16} />} danger onClick={() => onKick(p.identity)}>Remove from meeting</MenuItem>

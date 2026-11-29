@@ -44,12 +44,6 @@ def read(path):
         return f.read().strip()
 
 
-def livekit_credentials():
-    key = os.environ.get("LIVEKIT_API_KEY") or read("/etc/appliance/livekit_key")
-    secret = os.environ.get("LIVEKIT_API_SECRET") or read("/etc/appliance/livekit_secret")
-    return key, secret
-
-
 # ---------------------------------------------------------------- two-factor (TOTP, RFC 6238)
 # 30-second steps, 6 digits, SHA-1: what every authenticator app speaks.
 
