@@ -278,7 +278,10 @@ Sisa:
 - [ ] `vipcon-selftest` memanggil `vipcon-netcheck` (menunggu Fase 0 di-rebase ke `main`).
 - [ ] Uji firewall saat Pi dalam mode hotspot setup Wi-Fi di perangkat nyata.
 
-### Fase 3 — Monitoring dan kesehatan
+### Fase 3 — Monitoring dan kesehatan (berjalan di produksi; sisa notifikasi)
+
+> **Status 29-11-2026:** di-merge ke `main` dan berjalan di control plane serta Pi uji `client1`.
+> Lihat "Hasil" di akhir bagian ini.
 
 - LiveKit: metrik Prometheus di `127.0.0.1` dan webhook ke device app.
 - Panel **Kesehatan** di `/admin`: rapat aktif, peserta, bitrate, paket hilang per peserta, CPU,
@@ -288,6 +291,33 @@ Sisa:
   device panas, disk hampir penuh, atau offline.
 
 **Selesai bila:** gangguan kualitas rapat terlihat di console tanpa SSH.
+
+**Hasil (29-11-2026): lulus.**
+
+Bedanya dengan rancangan: data kualitas diambil dari **browser peserta**, bukan metrik Prometheus atau
+webhook LiveKit. Metrik server LiveKit hanya berupa total per server, tanpa rincian per peserta atau
+rapat, dan webhook tidak membawa data kualitas.
+
+| Bagian | Yang dibangun |
+|---|---|
+| Browser peserta | `stats.js`: tiap 10 detik mengirim kualitas koneksi, jalur (langsung/relay), paket hilang masuk/keluar, RTT, dan bitrate ke `POST /api/v1/stats`. Dibuktikan dengan token meeting (boleh kedaluwarsa, maksimal 12 jam); juga terbuka lewat Cloudflare untuk tamu. Disimpan di memori saja dan hilang 35 detik setelah laporan berhenti. |
+| Halaman Health (`/admin`, Client Admin) | Suhu, beban CPU, memori, disk, uptime, *throttling*; status layanan VIPCON, Cloudflare, relay, dan handshake WireGuard; tabel peserta per rapat dengan yang bermasalah di atas. Diperbarui tiap 5 detik. |
+| Heartbeat | Ringkasan angka saja: jumlah rapat/peserta, koneksi buruk, peserta lewat relay, paket hilang rata-rata/maks, RTT, LiveKit hidup, beban CPU, *throttling*. |
+| Console superadmin | Kolom Health dan "In meetings" di daftar device; kartu "Needs attention" di Overview; kartu Health dengan 4 grafik 2 jam di halaman device. Umur handshake WireGuard dibaca dari `wg-sync` di server. |
+| Peringatan | Offline, panas (≥75/80 °C), disk (≥85/95%), *throttling*, LiveKit mati, tunnel internet putus, WireGuard tanpa handshake >3 menit, peserta berkoneksi buruk, paket hilang ≥10%. |
+
+Koneksi dianggap buruk bila browser melaporkannya buruk, paket hilang ≥5%, atau RTT ≥400 ms.
+
+Temuan saat deploy: kernel 6.18 di Pi tidak lagi menyediakan `get_throttled`. *Throttling* kini dibaca
+dari sensor tegangan `rpi_volt` dan batas suhu 80 °C.
+
+Uji di produksi: 2 rapat, 7 peserta. Setelah browser di-reload, 4 peserta melapor; heartbeat mencatat
+koneksi buruk, paket hilang, dan RTT 73–90 ms. Pi pada 71–75 °C dengan beban CPU 44–135%.
+
+Sisa:
+- [ ] Notifikasi (email/Telegram) saat ada peringatan.
+- [ ] Cari tahu kenapa sebagian peserta tidak melapor (tab di latar belakang di HP, browser tertentu).
+- [ ] Deploy yang me-restart LiveKit memutus rapat sebentar: tunggu sampai tidak ada rapat (OTA di Fase 0).
 
 ### Fase 4 — Uji beban dan batas resmi
 
@@ -351,7 +381,7 @@ dibandingkan dengan skenario Fase 4. Pindah hanya bila lebih baik di semua skena
 | 0. Sekali pasang + OTA | 1–2 minggu |
 | 1. WireGuard | 1–2 minggu (**berjalan di produksi**; sisa uji jaringan sulit) |
 | 2. Hardening jaringan | 2–3 hari (**berjalan di produksi**; sisa Caddy dan selftest) |
-| 3. Monitoring | 1–2 minggu |
+| 3. Monitoring | 1–2 minggu (**berjalan di produksi**; sisa notifikasi) |
 | 4. Uji beban | 3–5 hari |
 | 5. `vipcon-rtc` | 3–5 hari |
 | 6. Engine lain | hanya bila dipicu |

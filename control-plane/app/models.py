@@ -133,6 +133,17 @@ class Heartbeat(Base):
     tunnel_ok = Column(Boolean)
     cert_expires_at = Column(DateTime(timezone=True), nullable=True)
     meetings_count_24h = Column(Integer)
+    # Meeting health, numbers only (see device/app/health.py): no names, rooms or titles.
+    load_pct = Column(Float)
+    meetings_active = Column(Integer)
+    participants = Column(Integer)
+    participants_poor = Column(Integer)
+    participants_relay = Column(Integer)
+    loss_avg_pct = Column(Float)
+    loss_max_pct = Column(Float)
+    rtt_avg_ms = Column(Integer)
+    livekit_ok = Column(Boolean)
+    throttled = Column(String(128))  # the Pi firmware's current throttling flags, comma-separated
 
 
 class LicenseToken(Base):

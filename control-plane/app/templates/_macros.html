@@ -12,11 +12,15 @@
 <span class="dot {{ 'on' if online else 'off' }}" title="{{ 'online' if online else 'offline' }}"></span>
 {%- endmacro %}
 
+{% macro alert_list(alerts, compact=False) -%}
+{% if alerts %}{% for a in (alerts[:1] if compact else alerts) %}<span class="alert alert-{{ a.level }}">{{ a.text }}</span>{% endfor %}{% if compact and alerts|length > 1 %} <span class="muted small">+{{ alerts|length - 1 }}</span>{% endif %}{% else %}<span class="ok">OK</span>{% endif %}
+{%- endmacro %}
+
 {% macro device_table(rows, show_client=True) %}
 <table>
   <thead><tr>
     <th></th><th>Device</th>{% if show_client %}<th>Client</th>{% endif %}<th>Plan</th><th>Mode</th>
-    <th>Status</th><th>Licence</th><th>Last seen</th><th>Version</th><th>Temp</th><th>Disk</th>
+    <th>Status</th><th>Licence</th><th>Health</th><th>In meetings</th><th>Last seen</th><th>Version</th><th>Temp</th><th>Disk</th>
   </tr></thead>
   <tbody>
   {% for r in rows %}{% set d = r.device %}
@@ -28,13 +32,15 @@
       <td>{{ d.connectivity_mode }}</td>
       <td>{{ status_badge(d.status) }}</td>
       <td>{{ license_badge(r.license) }}</td>
+      <td>{{ alert_list(r.alerts, compact=True) }}</td>
+      <td>{% if r.online and r.hb and r.hb.participants is not none %}{{ r.hb.participants }}{% if r.hb.meetings_active %} <span class="muted small">in {{ r.hb.meetings_active }}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
       <td>{{ d.last_seen_at|dt }}</td>
       <td>{{ r.hb.app_version if r.hb and r.hb.app_version else '—' }}</td>
       <td>{% if r.hb and r.hb.cpu_temp is not none %}<span class="{{ 'warn' if r.hb.cpu_temp >= 75 }}">{{ '%.0f'|format(r.hb.cpu_temp) }}°C</span>{% else %}—{% endif %}</td>
       <td>{% if r.hb and r.hb.disk_pct is not none %}<span class="{{ 'warn' if r.hb.disk_pct >= 85 }}">{{ '%.0f'|format(r.hb.disk_pct) }}%</span>{% else %}—{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="11" class="empty">No devices yet.</td></tr>
+    <tr><td colspan="13" class="empty">No devices yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>

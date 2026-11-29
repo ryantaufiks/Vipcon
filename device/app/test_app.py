@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 
 TMP = tempfile.mkdtemp()
 os.environ.update(DATABASE_URL=f"sqlite:///{TMP}/app.db", SESSION_SECRET="test-session-secret",
@@ -687,3 +688,75 @@ def test_encrypted_backup_and_restore(client, monkeypatch):
     # Turning it off deletes the off-site copies and forgets the key.
     assert client.post("/api/v1/backup/disable", json={"password": "host-password-1"}, headers=admin).json()["remote_deleted"]
     assert FakeRemote.store == {} and client.get("/api/v1/backup", headers=admin).json()["enabled"] is False
+
+
+def test_meeting_quality_reports_and_health(client, monkeypatch):
+    import health
+    monkeypatch.setattr(main, "livekit_credentials", lambda: ("devkey", "devsecret"))
+    monkeypatch.setattr(main, "list_rooms", lambda: [{"name": "q-room", "numParticipants": 3, "creationTime": "1800000000"}])
+    monkeypatch.setattr(main, "list_participants", lambda room: {"participants": [
+        {"identity": "Ana", "metadata": '{"host": true}'}, {"identity": "Budi"}, {"identity": "Citra"}]})
+    tok = main.issue_livekit_token("Budi", "q-room", room_admin=False)["token"]
+    bearer = {"Authorization": f"Bearer {tok}"}
+
+    # Reports are checked, clamped and attributed by the meeting token, not by the body.
+    assert client.post("/api/v1/stats", json={"quality": "good"}).status_code == 401
+    forged = jwt.encode({"sub": "Budi", "nbf": int(time.time()), "video": {"room": "q-room"}}, "wrong", algorithm="HS256")
+    assert client.post("/api/v1/stats", json={}, headers={"Authorization": f"Bearer {forged}"}).status_code == 401
+    old = jwt.encode({"sub": "Budi", "nbf": int(time.time()) - 13 * 3600, "video": {"room": "q-room"}}, "devsecret", algorithm="HS256")
+    assert client.post("/api/v1/stats", json={}, headers={"Authorization": f"Bearer {old}"}).status_code == 401
+    r = client.post("/api/v1/stats", headers=bearer, json={
+        "quality": "poor", "path": "relay", "loss_in_pct": 250, "loss_out_pct": 3, "rtt_ms": 180, "kbps_in": 900,
+        "kbps_out": 600, "identity": "Ana"})
+    assert r.status_code == 200
+    ana = main.issue_livekit_token("Ana", "q-room", room_admin=True)["token"]
+    client.post("/api/v1/stats", headers={"Authorization": f"Bearer {ana}"},
+                json={"quality": "excellent", "path": "direct", "loss_in_pct": 0.2, "rtt_ms": 12, "kbps_in": 1500})
+
+    admin = {"Authorization": f"Bearer {token(client)}"}
+    h = client.get("/api/v1/health", headers=admin).json()
+    assert h["livekit_ok"] and set(h["system"]) >= {"cpu_temp", "load_pct", "mem_pct", "disk_pct", "uptime", "throttled"}
+    (m,) = h["meetings"]
+    people = {p["identity"]: p for p in m["participants"]}
+    assert m["participants"][0]["identity"] == "Budi"  # trouble first
+    assert people["Budi"]["poor"] and people["Budi"]["stats"]["loss_in_pct"] == 100 and people["Budi"]["stats"]["path"] == "relay"
+    assert people["Ana"]["host"] and not people["Ana"]["poor"] and people["Citra"]["stats"] is None
+    assert h["summary"] == {"meetings_active": 1, "participants": 3, "participants_reporting": 2, "participants_poor": 1,
+                            "participants_relay": 1, "loss_avg_pct": 50.1, "loss_max_pct": 100.0, "rtt_avg_ms": 96}
+
+    # Members and hosts don't see it; the agent's summary is only for the device itself.
+    add_user(client, "healthmember", "member")
+    assert client.get("/api/v1/health", headers=sign_in(client, "healthmember")).status_code == 403
+    assert client.get("/api/v1/internal/health-summary").status_code == 404  # TestClient is not 127.0.0.1
+    with TestClient(main.app, client=("127.0.0.1", 50000)) as local:
+        s = local.get("/api/v1/internal/health-summary").json()
+        assert s["participants_poor"] == 1 and "Budi" not in str(s) and "q-room" not in str(s)
+        assert local.get("/api/v1/internal/health-summary", headers={"X-Forwarded-For": "192.168.1.9"}).status_code == 404
+
+    # Stale reports are dropped; a closed room forgets its reports.
+    assert main.STATS.room("q-room", now=time.time() + health.STALE_AFTER + 1) == {}
+
+
+def test_health_summary_thresholds():
+    import health
+    assert health.is_poor({"quality": "good", "loss_in_pct": 6}) and health.is_poor({"quality": "good", "rtt_ms": 500})
+    assert not health.is_poor({"quality": "good", "loss_out_pct": 1, "rtt_ms": 80}) and not health.is_poor(None)
+    assert health.summary([])["loss_avg_pct"] is None
+
+
+def test_throttling_without_get_throttled(tmp_path, monkeypatch):
+    import health
+    hw = tmp_path / "hwmon1"
+    hw.mkdir()
+    (hw / "name").write_text("rpi_volt\n")
+    (hw / "in0_lcrit_alarm").write_text("1\n")
+    monkeypatch.setattr(health, "THROTTLED_FILE", str(tmp_path / "missing"))
+    monkeypatch.setattr(health, "HWMON_DIR", str(tmp_path))
+    monkeypatch.setattr(health, "cpu_temp", lambda: 81.0)
+    assert health.throttled() == {"now": ["under-voltage", "temperature limit"], "since_boot": []}
+    (hw / "in0_lcrit_alarm").write_text("0\n")
+    monkeypatch.setattr(health, "cpu_temp", lambda: 60.0)
+    assert health.throttled() == {"now": [], "since_boot": []}
+    (tmp_path / "flags").write_text("0x50005")
+    monkeypatch.setattr(health, "THROTTLED_FILE", str(tmp_path / "flags"))
+    assert health.throttled() == {"now": ["under-voltage", "throttled"], "since_boot": ["under-voltage", "throttled"]}

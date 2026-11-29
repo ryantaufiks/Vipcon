@@ -9,10 +9,11 @@ import {
 } from './ui.jsx'
 import {
   Video, People, Plus, Search, More, Copy, LinkIcon, Trash, Stop, Lock, Clock, Calendar, Shield, LogOut,
-  DoorIn, Menu as MenuIcon, UserPlus, Refresh, Monitor, Settings,
+  DoorIn, Menu as MenuIcon, UserPlus, Refresh, Monitor, Settings, Activity,
 } from './icons.jsx'
 import { ForgotPassword, ChangePasswordModal, ResetUserPasswordModal, SecurityPage, useRecoveryStatus } from './Recovery.jsx'
 import { TwoFactorModal, TwoFactorGate } from './TwoFactor.jsx'
+import HealthPage from './Health.jsx'
 import { e2eeSupported, newMeetingKey, rememberKey, knownKey, withKey } from './e2ee.js'
 import { when, dateParts, duration, nextQuarter, randomPasscode, inviteText, friendly, sessionExpired } from './format.js'
 
@@ -109,7 +110,7 @@ function SignIn({ onSignedIn }) {
 
 function Console({ token, onToken, onSignOut }) {
   const toast = useToast()
-  const [page, setPage] = useState(() => ({ '#people': 'people', '#security': 'security' })[window.location.hash] || 'meetings')
+  const [page, setPage] = useState(() => ({ '#people': 'people', '#security': 'security', '#health': 'health' })[window.location.hash] || 'meetings')
   const [changingPw, setChangingPw] = useState(false)
   const [twoFactor, setTwoFactor] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
@@ -192,6 +193,11 @@ function Console({ token, onToken, onSignOut }) {
           {recovery && recovery.remaining === 0 && <span className="badge badge-dot" style={{ marginLeft: 'auto' }} aria-label="Needs attention" />}
         </button>
       )}
+      {isAdmin && (
+        <button className="nav-item" aria-current={page === 'health' ? 'page' : undefined} onClick={() => go('health')}>
+          <Activity /> Health
+        </button>
+      )}
       <a className="nav-item" href="/now" target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
         <Monitor /> Room screen list
       </a>
@@ -236,7 +242,9 @@ function Console({ token, onToken, onSignOut }) {
             </Notice>
           </div>
         )}
-        {page === 'people' && isAdmin
+        {page === 'health' && isAdmin
+          ? <HealthPage token={token} fail={fail} />
+          : page === 'people' && isAdmin
           ? <PeoplePage users={users} me={user} token={token} reload={loadUsers} fail={fail} />
           : page === 'security' && isAdmin
             ? <SecurityPage token={token} user={user} fail={fail} recovery={recovery} reloadRecovery={reloadRecovery}

@@ -77,6 +77,12 @@ WG_APPLY = os.path.join(WG_DIR, "apply")
 WG_IFACE = "wg-vipcon"
 LIVEKIT_UDP_PORT = int(os.environ.get("LIVEKIT_UDP_PORT", "7882"))
 PROC_NET_UDP = os.environ.get("PROC_NET_UDP", "/proc/net/udp")
+# Health: the device app's numbers-only summary of meetings in progress, and the status file the app's
+# Health page reads (the agent sees the links: control plane, Cloudflare tunnel, relay, WireGuard).
+APP_SUMMARY_URL = os.environ.get("APP_SUMMARY_URL", "http://127.0.0.1:8000/api/v1/internal/health-summary")
+STATUS_FILE = os.environ.get("STATUS_FILE", f"{ETC}/status.json")
+SUMMARY_KEYS = ("meetings_active", "participants", "participants_reporting", "participants_poor",
+                "participants_relay", "loss_avg_pct", "loss_max_pct", "rtt_avg_ms", "livekit_ok", "load_pct")
 
 
 def sign(method, path, body):
@@ -144,6 +150,45 @@ def cert_expires_at():
         return None
 
 
+def meeting_summary():
+    """Numbers only (the app never puts names or rooms in it); keys are filtered again here."""
+    try:
+        data = requests.get(APP_SUMMARY_URL, timeout=5).json()
+    except (requests.RequestException, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {k: data.get(k) for k in SUMMARY_KEYS if isinstance(data.get(k), (int, float, bool))}
+    throttled = data.get("throttled")
+    if isinstance(throttled, dict):
+        out["throttled_now"] = [str(x)[:32] for x in (throttled.get("now") or [])][:4]
+        out["throttled_since_boot"] = [str(x)[:32] for x in (throttled.get("since_boot") or [])][:4]
+    return out
+
+
+status = {"control_plane_ok": None, "control_plane_at": None}
+
+
+def write_status(info=None):
+    """What the Health page shows about the device's links. info: the control plane's answer, if any."""
+    status["updated_at"] = int(time.time())
+    status["tunnel"] = {"enabled": tunnel.running(), "ok": tunnel.ok, "public_fqdn": public_fqdn or None}
+    status["relay"] = {"enabled": bool(media.get("turn"))}
+    wg = {"address": media.get("wg"), "up": os.path.exists(f"/sys/class/net/{WG_IFACE}")}
+    if info is not None:
+        age = info.get("wireguard_handshake_age")
+        status["wg_handshake_age"] = int(age) if isinstance(age, (int, float)) else None
+        status["wg_seen_at"] = int(time.time())
+    wg["handshake_age"] = status.get("wg_handshake_age")
+    wg["reported_at"] = status.get("wg_seen_at")
+    status["wireguard"] = wg
+    try:
+        write_atomic(STATUS_FILE, json.dumps({k: v for k, v in status.items()
+                                              if k not in ("wg_handshake_age", "wg_seen_at")}).encode())
+    except OSError as e:
+        print("status write error", e, flush=True)
+
+
 def heartbeat():
     # Metadata only. Never add user names, room names, participants or chat here.
     payload = {
@@ -157,6 +202,7 @@ def heartbeat():
         "tunnel_ok": tunnel.ok,
         "cert_expires_at": cert_expires_at(),
         "meetings_count_24h": None,
+        "health": meeting_summary(),
     }
     try:
         r = post("/api/v1/heartbeat", payload)
@@ -164,14 +210,21 @@ def heartbeat():
     except requests.RequestException as e:
         print("heartbeat error", e, flush=True)
         check_tunnel()  # no answer: the site may have lost its internet connection
+        status["control_plane_ok"] = False
+        write_status()
         return
+    status["control_plane_ok"] = r.status_code == 200
     if r.status_code == 200:
+        status["control_plane_at"] = int(time.time())
         update_kiosk(r.json())
         update_site(r.json())
         update_tunnel(r.json())
         update_wireguard(r.json())
         update_media(r.json())
-    elif r.status_code == 403:
+        write_status(r.json())
+        return
+    write_status()
+    if r.status_code == 403:
         update_kiosk({"license_status": "revoked", "claimed": True, "logo_sha256": None})
         update_tunnel({})  # revoked: no internet access
         update_wireguard({})

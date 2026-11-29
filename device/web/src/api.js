@@ -205,3 +205,7 @@ export async function totpDisable(token, password, code) {
 export async function resetUser2fa(token, id) {
   return api('POST', `/users/${id}/2fa/reset`, undefined, token)
 }
+
+export async function deviceHealth(token) {
+  return api('GET', '/health', undefined, token)
+}

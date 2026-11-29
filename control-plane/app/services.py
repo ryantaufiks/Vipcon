@@ -544,3 +544,73 @@ def tunnel_token(device):
     from security import decrypt_secret
 
     return decrypt_secret(device.tunnel_token_encrypted) if device.tunnel_token_encrypted else None
+
+
+def wg_status():
+    """{public_key: {"handshake": unix, "rx": bytes, "tx": bytes}} as wg-sync last saw it, plus "at"."""
+    from config import WG_DIR
+
+    try:
+        with open(os.path.join(WG_DIR, "status.json")) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}, None
+    peers = data.get("peers") if isinstance(data, dict) else None
+    return (peers if isinstance(peers, dict) else {}), data.get("at")
+
+
+def wg_handshake_age(device, status=None):
+    """Seconds since this device's tunnel last completed a handshake; None if it never has (or the
+    status is more than 2 minutes old, so wg-sync isn't running)."""
+    peers, at = status or wg_status()
+    entry = peers.get(device.wg_public_key or "") if device.wg_public_key else None
+    try:
+        handshake, at = int(entry["handshake"]), int(at)
+    except (TypeError, KeyError, ValueError):
+        return None
+    current = int(now().timestamp())
+    if not handshake or current - at > 120:
+        return None
+    return max(current - handshake, 0)
+
+
+# ---------------------------------------------------------------- fleet alerts
+
+TEMP_WARN, TEMP_BAD = 75, 80
+DISK_WARN, DISK_BAD = 85, 95
+LOSS_WARN = 10
+WG_STALE = 180  # a keepalive every 25 s: no handshake for 3 minutes means the tunnel is down
+
+
+def device_alerts(db, device, hb, online, wg_age=None, wg_expected=False):
+    """What needs attention on a device, worst first: [{"level": "bad"|"warn", "text": ...}]."""
+    alerts = []
+
+    def add(level, text):
+        alerts.append({"level": level, "text": text})
+
+    if device.status == "revoked":
+        return alerts
+    if not online:
+        if device.last_seen_at:
+            add("bad", "Offline")
+        return alerts
+    if hb:
+        if hb.livekit_ok is False:
+            add("bad", "Meeting server not responding")
+        if hb.cpu_temp is not None and hb.cpu_temp >= TEMP_WARN:
+            add("bad" if hb.cpu_temp >= TEMP_BAD else "warn", f"Hot: {hb.cpu_temp:.0f}°C")
+        if hb.disk_pct is not None and hb.disk_pct >= DISK_WARN:
+            add("bad" if hb.disk_pct >= DISK_BAD else "warn", f"Disk {hb.disk_pct:.0f}% full")
+        if hb.throttled:
+            add("warn", "Throttled: " + hb.throttled.replace(",", ", "))
+        if hb.tunnel_ok is False and internet_allowed(db, device):
+            add("bad", "Internet tunnel down")
+        if hb.participants_poor:
+            add("warn", f"{hb.participants_poor} participant(s) with a poor connection")
+        elif hb.loss_max_pct is not None and hb.loss_max_pct >= LOSS_WARN:
+            add("warn", f"Packet loss up to {hb.loss_max_pct:.0f}%")
+    if wg_expected and (wg_age is None or wg_age > WG_STALE):
+        add("bad", "Media relay tunnel (WireGuard) down")
+    alerts.sort(key=lambda a: a["level"] != "bad")
+    return alerts
