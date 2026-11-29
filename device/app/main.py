@@ -20,12 +20,11 @@ from sqlalchemy.orm import sessionmaker
 import backup
 import health
 from models import Base, LobbyRequest, LocalAudit, Meeting, OrgSettings, RecoveryCode, User
-from livekit_admin import delete_room, list_participants, list_rooms, mute_all, mute_participant, remove_participant
+import livekit_admin as rtc  # the media engine; nothing else here knows it is LiveKit
 from security import (
     create_session_token,
     decode_session_token,
     hash_password,
-    livekit_credentials,
     new_totp_secret,
     qr_svg,
     totp_uri,
@@ -37,7 +36,6 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:////data/app.db")
 CONTROL_PLANE_URL = os.environ.get("CONTROL_PLANE_URL", "")
 DEVICE_ID = os.environ.get("DEVICE_ID", "")
 ROOT_DOMAIN = os.environ.get("ROOT_DOMAIN", "domainutama.com")
-LIVEKIT_URL = os.environ.get("LIVEKIT_URL", "ws://127.0.0.1:7880")
 MAX_USERS = int(os.environ.get("MAX_USERS", "20"))
 MAX_CONCURRENT_MEETINGS = int(os.environ.get("MAX_CONCURRENT_MEETINGS", "5"))
 
@@ -800,10 +798,10 @@ def delete_meeting(meeting_id: int, user=Depends(current_user), db=Depends(get_d
 
 
 def close_room(room_name):
-    """Disconnect everyone still in an ended or deleted meeting (best effort: LiveKit may be down,
+    """Disconnect everyone still in an ended or deleted meeting (best effort: the media server may be down,
     and a room nobody joined does not exist there)."""
     try:
-        delete_room(room_name)
+        rtc.close_room(room_name)
     except Exception:
         pass
 
@@ -875,7 +873,7 @@ def kick_participant(meeting_id: int, req: ModerateRequest, user=Depends(current
         lr.status = "removed"
     db.commit()
     try:
-        remove_participant(m.room_name, req.identity)
+        rtc.remove_participant(m.room_name, req.identity)
     except Exception as e:
         raise HTTPException(502, str(e))
     return {"ok": True}
@@ -888,7 +886,7 @@ def mute_participant_endpoint(meeting_id: int, req: MuteRequest, user=Depends(cu
         raise HTTPException(404, "not found")
     require_host_or_admin(user, m)
     try:
-        mute_participant(m.room_name, req.identity, req.muted)
+        rtc.mute_participant(m.room_name, req.identity, req.muted)
     except Exception as e:
         raise HTTPException(502, str(e))
     return {"ok": True}
@@ -903,7 +901,7 @@ def mute_everyone(meeting_id: int, user=Depends(current_user), db=Depends(get_db
         raise HTTPException(404, "not found")
     require_host_or_admin(user, m)
     try:
-        muted = mute_all(m.room_name)
+        muted = rtc.mute_all(m.room_name)
     except Exception as e:
         raise HTTPException(502, str(e))
     return {"ok": True, "muted": muted}
@@ -922,31 +920,9 @@ def lock_meeting(meeting_id: int, req: LockRequest, user=Depends(current_user), 
     return {"ok": True, "locked": bool(m.locked)}
 
 
-def _field(obj, snake, camel):
-    # LiveKit's Twirp JSON may use proto (snake_case) or JSON (camelCase) names; int64 come as strings.
-    value = obj.get(snake, obj.get(camel))
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
 def live_rooms():
-    """{room_name: (participants, started_unix)} for LiveKit rooms that have people in them."""
-    out = {}
-    for r in list_rooms():
-        name = r.get("name")
-        if not name:
-            continue
-        count = _field(r, "num_participants", "numParticipants")
-        if count == 0:  # the room summary can lag; ask for the participants themselves
-            try:
-                count = len(list_participants(name).get("participants") or [])
-            except Exception:
-                count = 0
-        if count > 0:
-            out[name] = (count, _field(r, "creation_time", "creationTime"))
-    return out
+    """{room_name: (participants, started_unix)} for rooms that have people in them."""
+    return {name: (r["participants"], r["started"]) for name, r in rtc.active_rooms().items()}
 
 
 @app.get("/api/v1/meetings/now")
@@ -956,7 +932,7 @@ def meetings_now(request: Request, k: str = "", db=Depends(get_db)):
     No login: on the office network anyone can see it; through the internet only with the key
     from the room screen's QR. It lists only meetings their host left visible, and joining still
     needs the passcode and/or the host's lobby approval.
-    "In progress" means LiveKit has the room open with at least one participant.
+    "In progress" means the media server has the room open with at least one participant.
     """
     if from_internet(request) and not any(hmac.compare_digest(k, key) for key in room_keys()):
         raise HTTPException(403, "Scan the QR code on the room screen to see the meetings in this room.")
@@ -1007,19 +983,14 @@ class StatsReport(BaseModel):
 @app.post("/api/v1/stats")
 def report_stats(report: StatsReport, authorization: str = Header(None)):
     """A participant's browser reports how its connection is doing (every ~10 s). The meeting token it
-    joined with proves who and which room; it may have expired (LiveKit refreshes the one in use)."""
+    joined with proves who and which room; it may have expired (the media server refreshes the one in use)."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "missing token")
-    _, secret = livekit_credentials()
-    try:
-        claims = jwt.decode(authorization[7:], secret, algorithms=["HS256"],
-                            options={"verify_exp": False, "verify_nbf": False})
-    except jwt.PyJWTError:
+    who = rtc.verify_join_token(authorization[7:], STATS_TOKEN_MAX_AGE)
+    if not who:
         raise HTTPException(401, "invalid token")
-    room, identity = (claims.get("video") or {}).get("room"), claims.get("sub")
-    if not room or not identity or time.time() - float(claims.get("nbf") or 0) > STATS_TOKEN_MAX_AGE:
-        raise HTTPException(401, "invalid token")
-    if not STATS.report(str(room), str(identity), report.model_dump()):
+    room, identity = who
+    if not STATS.report(room, identity, report.model_dump()):
         raise HTTPException(429, "too many participants")
     return {"ok": True}
 
@@ -1028,32 +999,22 @@ def live_meetings(db):
     """Meetings with people in them, each participant with their latest quality report (or None)."""
     titles = {m.room_name: m.title for m in db.query(Meeting.room_name, Meeting.title).all()}
     out = []
-    for r in list_rooms():
-        name = r.get("name")
-        if not name:
-            continue
+    for name, room in rtc.active_rooms().items():
         try:
-            people = list_participants(name).get("participants") or []
+            people = rtc.participants(name)
         except Exception:
             people = []
         if not people:
             STATS.forget(name)
             continue
         stats = STATS.room(name)
-        participants = []
+        rows = []
         for p in people:
-            identity = p.get("identity") or ""
-            try:
-                host = bool(json.loads(p.get("metadata") or "{}").get("host"))
-            except ValueError:
-                host = False
-            entry = stats.get(identity)
-            participants.append({"identity": identity, "host": host, "stats": entry,
-                                 "poor": health.is_poor(entry)})
-        participants.sort(key=lambda x: (not x["poor"], x["identity"].lower()))
-        out.append({"room_name": name, "title": titles.get(name, ""),
-                    "started_at": _iso(_field(r, "creation_time", "creationTime")),
-                    "participants": participants})
+            entry = stats.get(p["identity"])
+            rows.append({"identity": p["identity"], "host": p["host"], "stats": entry, "poor": health.is_poor(entry)})
+        rows.sort(key=lambda x: (not x["poor"], x["identity"].lower()))
+        out.append({"room_name": name, "title": titles.get(name, ""), "started_at": _iso(room["started"]),
+                    "participants": rows})
     return out
 
 
@@ -1151,7 +1112,7 @@ def join(req: JoinRequest, db=Depends(get_db)):
         existing.ticket_hash = ticket_hash(ticket)
         db.commit()
         return {"status": "waiting", "ticket": ticket}
-    return issue_livekit_token(req.identity, m.room_name, room_admin=False)
+    return rtc.join_token(req.identity, m.room_name, moderator=False)
 
 
 def ticket_hash(ticket):
@@ -1164,7 +1125,7 @@ def lobby_status(room: str, identity: str, ticket: str = "", db=Depends(get_db))
     if not lr or not lr.ticket_hash or not hmac.compare_digest(lr.ticket_hash, ticket_hash(ticket)):
         raise HTTPException(403, "Ask to join again.")
     if lr.status == "admitted":
-        return issue_livekit_token(identity, room, room_admin=False)
+        return rtc.join_token(identity, room, moderator=False)
     if lr.status in ("rejected", "removed"):
         return {"status": lr.status}
     return {"status": "waiting"}
@@ -1184,31 +1145,7 @@ def signed_in_token(req: HostTokenRequest, user=Depends(current_user), db=Depend
     if m.locked and not moderator:
         raise HTTPException(403, "room locked")
     identity = req.identity.strip()[:60] or user.display_name or user.username
-    return {**issue_livekit_token(identity, m.room_name, room_admin=moderator), "host": moderator}
-
-
-def issue_livekit_token(identity, room, room_admin):
-    key, secret = livekit_credentials()
-    now = int(time.time())
-    payload = {
-        "iss": key,
-        "sub": identity,
-        "nbf": now,
-        # Short-lived: LiveKit hands connected people fresh tokens, and a removed guest's old one
-        # soon stops working (LiveKit cannot revoke a token).
-        "exp": now + 600,
-        "metadata": json.dumps({"room": room, "host": bool(room_admin)}),
-        "video": {
-            "roomJoin": True,
-            "room": room,
-            "canPublish": True,
-            "canSubscribe": True,
-            "canPublishData": True,
-            "roomAdmin": room_admin,
-        },
-    }
-    token = jwt.encode(payload, secret, algorithm="HS256")
-    return {"token": token, "ws_url": LIVEKIT_URL}
+    return {**rtc.join_token(identity, m.room_name, moderator=moderator), "host": moderator}
 
 
 @app.get("/api/v1/settings")

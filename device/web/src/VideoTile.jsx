@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Track, TrackEvent, ParticipantEvent } from 'livekit-client'
 import { Avatar } from './ui.jsx'
 import { Mic, Expand, Monitor } from './icons.jsx'
 
-// One participant's camera (or, with source="screen", their shared screen).
-export default function VideoTile({ participant, isLocal, version, source = 'camera', displayName }) {
+// One participant's camera (or, with source="screen", their shared screen). `participant` is a
+// vipcon-rtc participant (see rtc/index.js).
+export default function VideoTile({ participant, version, source = 'camera', displayName }) {
   const videoRef = useRef(null)
   const audioRef = useRef(null)
   const tileRef = useRef(null)
@@ -12,32 +12,23 @@ export default function VideoTile({ participant, isLocal, version, source = 'cam
   const [videoOn, setVideoOn] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const screen = source === 'screen'
+  const isLocal = participant.isLocal
 
   useEffect(() => {
-    const video = participant.getTrackPublication(screen ? Track.Source.ScreenShare : Track.Source.Camera)?.track
+    const video = screen ? 'screen' : 'camera'
+    const stopVideo = participant.attach(video, videoRef.current)
     // Audio plays from the camera tile only (and never for yourself).
-    const mic = !screen && !isLocal ? participant.getTrackPublication(Track.Source.Microphone)?.track : null
-    const micPub = participant.getTrackPublication(Track.Source.Microphone)
-
-    if (video && videoRef.current) video.attach(videoRef.current)
-    if (mic && audioRef.current) mic.attach(audioRef.current)
-
+    const stopAudio = !screen && !isLocal ? participant.attach('mic', audioRef.current) : () => {}
     const sync = () => {
-      setMicOn(!!micPub && !micPub.isMuted)
-      setVideoOn(!!video && !video.isMuted)
+      setMicOn(participant.isOn('mic'))
+      setVideoOn(participant.has(video) && participant.isOn(video))
     }
     sync()
-    const tracks = [video, micPub?.track].filter(Boolean)
-    tracks.forEach((t) => { t.on(TrackEvent.Muted, sync); t.on(TrackEvent.Unmuted, sync) })
-    const spk = (s) => setSpeaking(s)
-    participant.on?.(ParticipantEvent.IsSpeakingChanged, spk)
-
-    return () => {
-      if (video && videoRef.current) video.detach(videoRef.current)
-      if (mic && audioRef.current) mic.detach(audioRef.current)
-      tracks.forEach((t) => { t.off(TrackEvent.Muted, sync); t.off(TrackEvent.Unmuted, sync) })
-      participant.off?.(ParticipantEvent.IsSpeakingChanged, spk)
-    }
+    const off = participant.onChange(({ speaking: s }) => {
+      if (s !== undefined) setSpeaking(s)
+      else sync()
+    })
+    return () => { stopVideo(); stopAudio(); off() }
   }, [participant, version, screen, isLocal])
 
   function fullscreen() {
@@ -45,7 +36,7 @@ export default function VideoTile({ participant, isLocal, version, source = 'cam
     else tileRef.current?.requestFullscreen?.().catch(() => {})
   }
 
-  const name = displayName || participant.name || participant.identity || 'Guest'
+  const name = displayName || participant.name || 'Guest'
   return (
     <div ref={tileRef} className={`tile ${speaking && !screen ? 'speaking' : ''}`}>
       <video ref={videoRef} autoPlay playsInline muted

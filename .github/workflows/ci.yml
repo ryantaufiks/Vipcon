@@ -97,4 +97,9 @@ jobs:
           cache: npm
           cache-dependency-path: device/web/package-lock.json
       - run: npm ci
+      - name: Only the rtc layer imports the media engine (vipcon-rtc)
+        run: |
+          if grep -rln "livekit-client" src | grep -v '^src/rtc/livekit.js$'; then
+            echo "livekit-client imported outside src/rtc/livekit.js"; exit 1
+          fi
       - run: npm run build
