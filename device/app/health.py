@@ -43,12 +43,37 @@ def throttled():
     try:
         flags = int(raw, 16)
     except ValueError:
-        return None
+        return throttled_fallback()
     names = {0: "under-voltage", 1: "frequency capped", 2: "throttled", 3: "temperature limit"}
     return {
         "now": [n for bit, n in names.items() if flags & (1 << bit)],
         "since_boot": [n for bit, n in names.items() if flags & (1 << (bit + 16))],
     }
+
+
+HWMON_DIR = "/sys/class/hwmon"
+SOFT_TEMP_LIMIT = 80.0  # where the Pi 4 firmware starts slowing the CPU down
+
+
+def throttled_fallback():
+    """Newer kernels no longer expose get_throttled: under-voltage from the firmware's voltage sensor,
+    the temperature limit from the CPU temperature. Nothing is known about earlier events."""
+    now, found = [], False
+    try:
+        names = os.listdir(HWMON_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if _read(os.path.join(HWMON_DIR, name, "name")) == "rpi_volt":
+            found = True
+            if _read(os.path.join(HWMON_DIR, name, "in0_lcrit_alarm")) == "1":
+                now.append("under-voltage")
+    temp = cpu_temp()
+    if temp is not None and temp >= SOFT_TEMP_LIMIT:
+        now.append("temperature limit")
+    if not found and temp is None:
+        return None
+    return {"now": now, "since_boot": []}
 
 
 def load_pct():

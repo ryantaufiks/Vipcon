@@ -742,3 +742,21 @@ def test_health_summary_thresholds():
     assert health.is_poor({"quality": "good", "loss_in_pct": 6}) and health.is_poor({"quality": "good", "rtt_ms": 500})
     assert not health.is_poor({"quality": "good", "loss_out_pct": 1, "rtt_ms": 80}) and not health.is_poor(None)
     assert health.summary([])["loss_avg_pct"] is None
+
+
+def test_throttling_without_get_throttled(tmp_path, monkeypatch):
+    import health
+    hw = tmp_path / "hwmon1"
+    hw.mkdir()
+    (hw / "name").write_text("rpi_volt\n")
+    (hw / "in0_lcrit_alarm").write_text("1\n")
+    monkeypatch.setattr(health, "THROTTLED_FILE", str(tmp_path / "missing"))
+    monkeypatch.setattr(health, "HWMON_DIR", str(tmp_path))
+    monkeypatch.setattr(health, "cpu_temp", lambda: 81.0)
+    assert health.throttled() == {"now": ["under-voltage", "temperature limit"], "since_boot": []}
+    (hw / "in0_lcrit_alarm").write_text("0\n")
+    monkeypatch.setattr(health, "cpu_temp", lambda: 60.0)
+    assert health.throttled() == {"now": [], "since_boot": []}
+    (tmp_path / "flags").write_text("0x50005")
+    monkeypatch.setattr(health, "THROTTLED_FILE", str(tmp_path / "flags"))
+    assert health.throttled() == {"now": ["under-voltage", "throttled"], "since_boot": ["under-voltage", "throttled"]}
