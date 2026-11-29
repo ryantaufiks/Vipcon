@@ -15,7 +15,7 @@
 {% if troubled %}
 <div class="card badbox">
   <h2>Needs attention</h2>
-  <table><tbody>
+  <table class="stack-sm"><tbody>
   {% for r in troubled %}<tr>
     <td class="nowrap"><a href="/devices/{{ r.device.device_id }}" class="mono">{{ r.device.device_id }}</a>{% if r.device.client %} <span class="muted">· {{ r.device.client.name }}</span>{% endif %}</td>
     <td>{{ alert_list(r.alerts) }}</td>

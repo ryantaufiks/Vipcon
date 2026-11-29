@@ -50,6 +50,33 @@
   </form>
 </div>
 
+{% set hb = row.hb %}
+<div class="card {{ 'badbox' if row.alerts|selectattr('level', 'equalto', 'bad')|list else ('warnbox' if row.alerts) }}">
+  <h2>Health</h2>
+  <p>{{ alert_list(row.alerts) }}</p>
+  <dl class="cols">
+    <dt>Meetings now</dt><dd>{% if row.online and hb and hb.meetings_active is not none %}{{ hb.meetings_active }} · {{ hb.participants or 0 }} people{% else %}—{% endif %}</dd>
+    <dt>Poor connections</dt><dd>{% if row.online and hb and hb.participants_poor is not none %}<span class="{{ 'warn' if hb.participants_poor }}">{{ hb.participants_poor }}</span>{% else %}—{% endif %}</dd>
+    <dt>Via the relay</dt><dd>{% if row.online and hb and hb.participants_relay is not none %}{{ hb.participants_relay }}{% else %}—{% endif %}</dd>
+    <dt>Packet loss</dt><dd>{% if row.online and hb and hb.loss_avg_pct is not none %}avg {{ '%.1f'|format(hb.loss_avg_pct) }}% · worst {{ '%.1f'|format(hb.loss_max_pct) }}%{% else %}—{% endif %}</dd>
+    <dt>Round trip</dt><dd>{% if row.online and hb and hb.rtt_avg_ms is not none %}{{ hb.rtt_avg_ms }} ms{% else %}—{% endif %}</dd>
+    <dt>Meeting server</dt><dd>{{ {True: 'running', False: 'not responding'}.get(hb.livekit_ok if hb else None, '—') }}</dd>
+    <dt>CPU load</dt><dd>{{ '%.0f%%'|format(hb.load_pct) if hb and hb.load_pct is not none else '—' }}</dd>
+    <dt>Throttling</dt><dd>{{ hb.throttled.replace(',', ', ') if hb and hb.throttled else 'none' }}</dd>
+    <dt>Relay tunnel</dt><dd>{% if not row.wg_expected %}<span class="muted">not in use</span>{% elif row.wg_age is none %}<span class="bad">no handshake</span>{% else %}<span class="{{ 'bad' if row.wg_age > 180 }}">handshake {{ row.wg_age }} s ago</span>{% endif %}</dd>
+  </dl>
+  <div class="sparks">
+  {% for c in charts %}
+    <figure class="spark">
+      <figcaption>{{ c.label }} <b>{% if c.now is not none %}{{ ('%.0f' if c.unit != '%' or c.now >= 10 else '%.1f')|format(c.now) }}{{ c.unit }}{% else %}—{% endif %}</b></figcaption>
+      {% if c.points %}<svg viewBox="0 0 220 40" preserveAspectRatio="none" role="img" aria-label="{{ c.label }}, last 2 hours"><polyline points="{{ c.points }}"/></svg>{% else %}<div class="muted small">not enough data yet</div>{% endif %}
+    </figure>
+  {% endfor %}
+  </div>
+  <p class="muted small">Last 2 hours. Counts and averages only: who is in a meeting stays on the device.</p>
+</div>
+
+
 <form method="post" action="/devices/{{ device.device_id }}/internet" class="card">
   {{ csrf_field() }}
   <h2>Internet access</h2>
@@ -92,32 +119,6 @@
     </form>
   </details>
   {% endif %}
-</div>
-
-{% set hb = row.hb %}
-<div class="card {{ 'badbox' if row.alerts|selectattr('level', 'equalto', 'bad')|list else ('warnbox' if row.alerts) }}">
-  <h2>Health</h2>
-  <p>{{ alert_list(row.alerts) }}</p>
-  <dl class="cols">
-    <dt>Meetings now</dt><dd>{% if row.online and hb and hb.meetings_active is not none %}{{ hb.meetings_active }} · {{ hb.participants or 0 }} people{% else %}—{% endif %}</dd>
-    <dt>Poor connections</dt><dd>{% if row.online and hb and hb.participants_poor is not none %}<span class="{{ 'warn' if hb.participants_poor }}">{{ hb.participants_poor }}</span>{% else %}—{% endif %}</dd>
-    <dt>Via the relay</dt><dd>{% if row.online and hb and hb.participants_relay is not none %}{{ hb.participants_relay }}{% else %}—{% endif %}</dd>
-    <dt>Packet loss</dt><dd>{% if row.online and hb and hb.loss_avg_pct is not none %}avg {{ '%.1f'|format(hb.loss_avg_pct) }}% · worst {{ '%.1f'|format(hb.loss_max_pct) }}%{% else %}—{% endif %}</dd>
-    <dt>Round trip</dt><dd>{% if row.online and hb and hb.rtt_avg_ms is not none %}{{ hb.rtt_avg_ms }} ms{% else %}—{% endif %}</dd>
-    <dt>Meeting server</dt><dd>{{ {True: 'running', False: 'not responding'}.get(hb.livekit_ok if hb else None, '—') }}</dd>
-    <dt>CPU load</dt><dd>{{ '%.0f%%'|format(hb.load_pct) if hb and hb.load_pct is not none else '—' }}</dd>
-    <dt>Throttling</dt><dd>{{ hb.throttled.replace(',', ', ') if hb and hb.throttled else 'none' }}</dd>
-    <dt>Relay tunnel</dt><dd>{% if not row.wg_expected %}<span class="muted">not in use</span>{% elif row.wg_age is none %}<span class="bad">no handshake</span>{% else %}<span class="{{ 'bad' if row.wg_age > 180 }}">handshake {{ row.wg_age }} s ago</span>{% endif %}</dd>
-  </dl>
-  <div class="sparks">
-  {% for c in charts %}
-    <figure class="spark">
-      <figcaption>{{ c.label }} <b>{% if c.now is not none %}{{ ('%.0f' if c.unit != '%' or c.now >= 10 else '%.1f')|format(c.now) }}{{ c.unit }}{% else %}—{% endif %}</b></figcaption>
-      {% if c.points %}<svg viewBox="0 0 220 40" preserveAspectRatio="none" role="img" aria-label="{{ c.label }}, last 2 hours"><polyline points="{{ c.points }}"/></svg>{% else %}<div class="muted small">not enough data yet</div>{% endif %}
-    </figure>
-  {% endfor %}
-  </div>
-  <p class="muted small">Last 2 hours. Counts and averages only: who is in a meeting stays on the device.</p>
 </div>
 
 <div class="card">
